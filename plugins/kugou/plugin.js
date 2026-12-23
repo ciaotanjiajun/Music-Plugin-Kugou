@@ -1,18 +1,24 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.1
+ * @version 2026.12.24.2
  * @author ciaotanjiajun
- * @description 酷狗音乐在线源 | 统一协议 v1 | Windows / Android 共用同一份纯 JavaScript 插件，联网统一经 musicHost.request
- * @capabilities search,track,stream,lyric,playlist,recommend,recommend.public,chart,artist,album,auth,auth.cookie
+ * @description 酷狗音乐在线源
+ * @capabilities search,track,stream,lyric,playlist,recommend,recommend.public,fm,chart,artist,album,mv,auth,auth.cookie,auth.qr
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.1';
+const PLUGIN_VERSION = '2026.12.24.2';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
-const CACHE_LIMIT = 1200;
+const CACHE_LIMIT = 400;
+const INDEX_LIMIT = 3000;
+const STATE_MAX_BYTES = 1200 * 1024;
+const FM_RECENT_LIMIT = 60;
+const FM_DISLIKE_LIMIT = 120;
+// 酷狗公开网页端 H5 脚本使用的公开签名常量（来自公开页面脚本）
+const WEB_SIGN_SALT = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
 const CHART_ID_BASE = 900000000;
 const STREAM_HEADERS = { 'User-Agent': UA, 'Referer': 'https://www.kugou.com/' };
 
@@ -141,6 +147,119 @@ function makeErr(message, code) {
   return e;
 }
 
+function utf8EncodeBytes(str) {
+  const out = [];
+  const s = toStr(str);
+  for (let i = 0; i < s.length; i++) {
+    let c = s.charCodeAt(i);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) {
+      out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const c2 = s.charCodeAt(++i);
+      const cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+      out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+  }
+  return out;
+}
+
+function md5Hex(str) {
+  const msg = utf8EncodeBytes(str);
+  const len = msg.length;
+  const total = (((len + 8) >> 6) + 1) << 6;
+  const buf = [];
+  for (let i = 0; i < total; i++) buf.push(0);
+  for (let i = 0; i < len; i++) buf[i] = msg[i];
+  buf[len] = 0x80;
+  const bitLen = len * 8;
+  buf[total - 8] = bitLen & 0xff;
+  buf[total - 7] = (bitLen >>> 8) & 0xff;
+  buf[total - 6] = (bitLen >>> 16) & 0xff;
+  buf[total - 5] = (bitLen >>> 24) & 0xff;
+  const S = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+  ];
+  const K = [];
+  for (let i = 0; i < 64; i++) K.push(Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
+  function add(a, b) { return (a + b) >>> 0; }
+  function rol(x, c) { return ((x << c) | (x >>> (32 - c))) >>> 0; }
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (let off = 0; off < total; off += 64) {
+    const M = [];
+    for (let j = 0; j < 16; j++) {
+      M.push((buf[off + j * 4] | (buf[off + j * 4 + 1] << 8) |
+        (buf[off + j * 4 + 2] << 16) | (buf[off + j * 4 + 3] << 24)) >>> 0);
+    }
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = add(add(add(F, A), K[i]), M[g]);
+      A = D; D = C; C = B; B = add(B, rol(F, S[i]));
+    }
+    a0 = add(a0, A); b0 = add(b0, B); c0 = add(c0, C); d0 = add(d0, D);
+  }
+  function hx(n) {
+    let s = '';
+    for (let i = 0; i < 4; i++) {
+      const b = (n >>> (i * 8)) & 0xff;
+      s += (b < 16 ? '0' : '') + b.toString(16);
+    }
+    return s;
+  }
+  return hx(a0) + hx(b0) + hx(c0) + hx(d0);
+}
+
+function hexToDecimalString(hex) {
+  const digits = [0];
+  const h = toStr(hex).toLowerCase();
+  for (let i = 0; i < h.length; i++) {
+    let carry = parseInt(h.charAt(i), 16);
+    if (!isFinite(carry)) continue;
+    for (let j = 0; j < digits.length; j++) {
+      const n = digits[j] * 16 + carry;
+      digits[j] = n % 10;
+      carry = Math.floor(n / 10);
+    }
+    while (carry > 0) {
+      digits.push(carry % 10);
+      carry = Math.floor(carry / 10);
+    }
+  }
+  let out = '';
+  for (let i = digits.length - 1; i >= 0; i--) out += String(digits[i]);
+  return out.replace(/^0+(?=\d)/, '') || '0';
+}
+
+function webSignature(params) {
+  const keys = Object.keys(params).sort();
+  let joined = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k === 'signature') continue;
+    joined += k + '=' + toStr(params[k]);
+  }
+  return md5Hex(WEB_SIGN_SALT + joined + WEB_SIGN_SALT);
+}
+
+function webSignedParams(params) {
+  const out = {};
+  for (const k in params) {
+    if (params[k] !== undefined && params[k] !== null) out[k] = toStr(params[k]);
+  }
+  out.signature = webSignature(out);
+  return out;
+}
+
 // ---------------- 宿主 ----------------
 function getHost() {
   return typeof musicHost !== 'undefined' && musicHost ? musicHost : null;
@@ -153,6 +272,52 @@ function hostLog(msg) {
 }
 
 let state = {};
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+function utf8ByteLength(s) {
+  const str = toStr(s);
+  let n = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+function trimObjectKeys(obj, limit) {
+  const keys = Object.keys(obj);
+  if (keys.length <= limit) return;
+  const removeCount = keys.length - limit;
+  for (let i = 0; i < removeCount; i++) delete obj[keys[i]];
+}
+function stateSizeBytes() {
+  try {
+    return utf8ByteLength(JSON.stringify(state));
+  } catch (_) {
+    return STATE_MAX_BYTES + 1;
+  }
+}
+function pruneStateLimits() {
+  trimObjectKeys(state.tracks, CACHE_LIMIT);
+  trimObjectKeys(state.trackIndex, INDEX_LIMIT);
+  if (state.fmRecent.length > FM_RECENT_LIMIT) state.fmRecent = state.fmRecent.slice(state.fmRecent.length - FM_RECENT_LIMIT);
+  if (state.fmDisliked.length > FM_DISLIKE_LIMIT) state.fmDisliked = state.fmDisliked.slice(state.fmDisliked.length - FM_DISLIKE_LIMIT);
+  if (stateSizeBytes() <= STATE_MAX_BYTES) return;
+  // 宿主对过大插件状态可能静默不保存：优先裁剪完整曲目缓存，保留最小的歌词/取流索引
+  const trackSteps = [200, 80, 0];
+  for (let i = 0; i < trackSteps.length; i++) {
+    trimObjectKeys(state.tracks, trackSteps[i]);
+    if (stateSizeBytes() <= STATE_MAX_BYTES) return;
+  }
+  const indexSteps = [2000, 1200, 600];
+  for (let i = 0; i < indexSteps.length; i++) {
+    trimObjectKeys(state.trackIndex, indexSteps[i]);
+    if (stateSizeBytes() <= STATE_MAX_BYTES) return;
+  }
+}
 function loadState() {
   let saved = {};
   try {
@@ -162,11 +327,26 @@ function loadState() {
     saved = {};
   }
   state = Object.assign({}, saved);
-  if (!state.tracks || typeof state.tracks !== 'object' || Array.isArray(state.tracks)) state.tracks = {};
-  if (!state.auth || typeof state.auth !== 'object' || Array.isArray(state.auth)) delete state.auth;
+  if (!isPlainObject(state.tracks)) state.tracks = {};
+  if (!isPlainObject(state.trackIndex)) state.trackIndex = {};
+  if (!Array.isArray(state.fmRecent)) state.fmRecent = [];
+  if (!Array.isArray(state.fmDisliked)) state.fmDisliked = [];
+  if (!state.fmPage || toInt(state.fmPage, 1) < 1) state.fmPage = 1;
+  if (!state.auth || !isPlainObject(state.auth)) delete state.auth;
+  // 从旧版完整缓存迁移最小检索索引：id -> "hash|durationMs"
+  const keys = Object.keys(state.tracks);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const e = state.tracks[key];
+    if (!isPlainObject(e) || state.trackIndex[key]) continue;
+    const h = firstHash(e.hash, e.hqHash, e.sqHash, e.superHash);
+    if (h) state.trackIndex[key] = h + '|' + toInt(e.durationMs);
+  }
+  pruneStateLimits();
 }
 function saveState() {
   try {
+    pruneStateLimits();
     const h = getHost();
     if (h && typeof h.saveState === 'function') h.saveState(state);
   } catch (e) {
@@ -177,26 +357,39 @@ loadState();
 
 let cacheDirty = false;
 function pruneCache() {
-  const keys = Object.keys(state.tracks);
-  if (keys.length <= CACHE_LIMIT) return;
-  const removeCount = keys.length - CACHE_LIMIT;
-  for (let i = 0; i < removeCount; i++) delete state.tracks[keys[i]];
+  trimObjectKeys(state.tracks, CACHE_LIMIT);
+  trimObjectKeys(state.trackIndex, INDEX_LIMIT);
 }
 function flushCache() {
   if (!cacheDirty) return;
   cacheDirty = false;
-  pruneCache();
+  pruneStateLimits();
   saveState();
 }
 function getCache(id) {
   const key = String(toInt(id));
   const e = state.tracks[key];
-  return e && typeof e === 'object' ? e : null;
+  return isPlainObject(e) ? e : null;
+}
+function getLookup(id) {
+  const key = String(toInt(id));
+  const e = getCache(id);
+  if (e) {
+    const h = firstHash(e.hash, e.hqHash, e.sqHash, e.superHash);
+    if (h) return { id: toInt(id), hash: h, durationMs: toInt(e.durationMs) };
+  }
+  const raw = state.trackIndex[key];
+  if (raw) {
+    const parts = toStr(raw).split('|');
+    const h = validHash(parts[0]);
+    if (h) return { id: toInt(id), hash: h, durationMs: toInt(parts[1]) };
+  }
+  return null;
 }
 function rememberEntry(entry) {
   if (!entry || !entry.id) return null;
   const key = String(entry.id);
-  const old = state.tracks[key] && typeof state.tracks[key] === 'object' ? state.tracks[key] : {};
+  const old = isPlainObject(state.tracks[key]) ? state.tracks[key] : {};
   const next = Object.assign({}, old);
   const textFields = ['hash', 'hqHash', 'sqHash', 'superHash', 'name', 'artistName', 'albumName', 'coverUrl'];
   for (let i = 0; i < textFields.length; i++) {
@@ -205,6 +398,7 @@ function rememberEntry(entry) {
   }
   if (entry.albumId) next.albumId = toInt(entry.albumId);
   if (entry.durationMs) next.durationMs = toInt(entry.durationMs);
+  if (entry.mvId) next.mvId = toInt(entry.mvId);
   if (entry.payType !== undefined && entry.payType !== -1) next.payType = toInt(entry.payType, -1);
   if (entry.privilege !== undefined && entry.privilege !== null) next.privilege = toInt(entry.privilege);
   if (Array.isArray(entry.artists) && entry.artists.length) {
@@ -213,6 +407,8 @@ function rememberEntry(entry) {
   }
   next.id = toInt(entry.id);
   state.tracks[key] = next;
+  const baseHash = firstHash(next.hash, next.hqHash, next.sqHash, next.superHash);
+  if (baseHash) state.trackIndex[key] = baseHash + '|' + toInt(next.durationMs);
   cacheDirty = true;
   return next;
 }
@@ -320,7 +516,7 @@ function extractTrack(raw, fallbackCover) {
 
   const artists = makeArtists(m);
   const coverRaw = m.album_sizable_cover || m.album_img || m.imgUrl || m.Image || m.AlbumImage ||
-    trans.union_cover || m.sizable_cover || albumInfo.imgurl || albumInfo.sizable_cover || albumInfo.cover || fallbackCover || '';
+    trans.union_cover || m.sizable_cover || m.cover || albumInfo.imgurl || albumInfo.sizable_cover || albumInfo.cover || fallbackCover || '';
   const coverUrl = fixImage(coverRaw);
 
   let durationMs = 0;
@@ -336,10 +532,20 @@ function extractTrack(raw, fallbackCover) {
     durationMs = v > 10000 ? v : v * 1000;
   } else if (m.timeLength !== undefined && m.timeLength !== null) {
     durationMs = toInt(m.timeLength) * 1000;
+  } else if (m.timelen !== undefined && m.timelen !== null) {
+    durationMs = toInt(m.timelen);
   } else if (info.duration_128 !== undefined) {
     durationMs = toInt(info.duration_128);
   }
   if (durationMs < 0) durationMs = 0;
+
+  let mvId = 0;
+  const mvList = asList(m.mvdata);
+  if (mvList.length) {
+    const mv0 = asMap(mvList[0]);
+    mvId = toInt(mv0.id, toInt(mv0.video_id, toInt(mv0.vid)));
+  }
+  if (!mvId) mvId = toInt(m.video_id, toInt(m.MvID, toInt(m.mvid, toInt(m.mvId))));
 
   const albumId = toInt(m.album_id) || toInt(m.AlbumID) || toInt(m.albumid) || toInt(albumInfo.album_id) || toInt(albumInfo.albumid);
   const albumName = clean(stripHtml(
@@ -381,7 +587,7 @@ function extractTrack(raw, fallbackCover) {
     albumName: albumName,
     coverUrl: coverUrl,
     durationMs: durationMs,
-    mvId: 0,
+    mvId: mvId,
     tags: tags,
   };
   const entry = {
@@ -397,6 +603,7 @@ function extractTrack(raw, fallbackCover) {
     artists: artists,
     coverUrl: coverUrl,
     durationMs: durationMs,
+    mvId: mvId,
     payType: payType,
     privilege: privilege,
   };
@@ -425,7 +632,7 @@ function dtoFromCache(e) {
     albumName: clean(toStr(m.albumName)),
     coverUrl: fixImage(toStr(m.coverUrl)),
     durationMs: toInt(m.durationMs),
-    mvId: 0,
+    mvId: toInt(m.mvId),
     tags: tags,
   };
 }
@@ -580,8 +787,8 @@ function enrichFromSongInfo(entry, j) {
 }
 
 async function resolveOneTrack(id, br) {
-  const e = getCache(id);
-  if (!e || !e.id) throw makeErr('未找到酷狗曲目缓存（ID ' + id + '），请重新搜索该歌曲后再播放');
+  const e = getLookup(id);
+  if (!e || !e.id) throw makeErr('未找到该歌曲的酷狗音源索引（ID ' + id + '），请重新搜索该歌曲后再播放');
   const candidates = qualityCandidates(e, br);
   if (!candidates.length) throw makeErr('该曲目缺少可用音源标识，无法获取播放地址');
   let lastMessage = '';
@@ -1027,9 +1234,9 @@ async function downloadLyricCandidate(cand, fmt) {
 }
 
 async function fetchLyric(id, withRomaji) {
-  const e = getCache(id);
-  if (!e) return emptyLyric('未找到酷狗曲目缓存，请重新搜索该歌曲后再获取歌词');
-  const hash = firstHash(e.hash, e.hqHash, e.sqHash, e.superHash);
+  const e = getLookup(id);
+  if (!e) return emptyLyric('未找到该歌曲的酷狗歌词检索信息（本地索引缺失），请重新搜索并播放该歌曲后再试');
+  const hash = firstHash(e.hash);
   if (!hash) return emptyLyric('该曲目缺少歌词检索标识，无法获取歌词');
   const searchUrl = 'https://lyrics.kugou.com/search?' + encodeQuery({
     ver: '1',
@@ -1054,27 +1261,39 @@ async function fetchLyric(id, withRomaji) {
   // 优先官方候选（krctype=1），其余按接口返回顺序
   const ordered = all.filter(function (x) { return toInt(asMap(x.raw).krctype) === 1; })
     .concat(all.filter(function (x) { return toInt(asMap(x.raw).krctype) !== 1; }));
-  const maxTry = Math.min(ordered.length, 3);
+  const maxTry = Math.min(ordered.length, 5);
+  const krcErrors = [];
   for (let i = 0; i < maxTry; i++) {
     const c = ordered[i].raw;
+    let b64;
     try {
-      const b64 = await downloadLyricCandidate(c, 'krc');
+      b64 = await downloadLyricCandidate(c, 'krc');
+    } catch (err) {
+      krcErrors.push('候选' + (i + 1) + ' 下载失败：' + cleanMsg(err));
+      continue;
+    }
+    try {
       const text = decodeKrcBase64(b64);
       const parsed = parseKrc(text);
       if (parsed.lrc) {
         if (!withRomaji) parsed.romaji = '';
         return Object.assign(parsed, { message: '' });
       }
-    } catch (_) {
-      // 尝试下一个候选，最终降级 LRC
+      krcErrors.push('候选' + (i + 1) + ' 未解析到歌词行');
+    } catch (err) {
+      krcErrors.push('候选' + (i + 1) + ' 解析失败：' + cleanMsg(err));
     }
   }
-  let lastErr = null;
-  for (let i = 0; i < Math.min(ordered.length, 2); i++) {
+  // KRC 下载或解析失败后继续尝试 LRC，并保留可诊断信息
+  const lrcErrors = [];
+  let lrcHit = false;
+  for (let i = 0; i < Math.min(ordered.length, 3); i++) {
     try {
       const b64 = await downloadLyricCandidate(ordered[i].raw, 'lrc');
       const lrc = utf8Decode(base64ToBytes(b64)).replace(/^\ufeff/, '');
       if (lrc.trim()) {
+        lrcHit = true;
+        const why = krcErrors.length ? krcErrors.slice(0, 3).join('；') : '候选均未返回 KRC';
         return {
           lrc: lrc,
           translated: '',
@@ -1082,14 +1301,17 @@ async function fetchLyric(id, withRomaji) {
           yrc: '',
           ytlrc: '',
           yromalrc: '',
-          message: '',
+          message: 'KRC 逐字歌词不可用（' + why + '），已降级为 LRC 行级歌词',
         };
       }
+      lrcErrors.push('候选' + (i + 1) + ' 返回空 LRC');
     } catch (err) {
-      lastErr = err;
+      lrcErrors.push('候选' + (i + 1) + ' 下载失败：' + cleanMsg(err));
     }
   }
-  return emptyLyric('酷狗歌词获取失败' + (lastErr ? '：' + cleanMsg(lastErr) : '（未找到可用的 LRC/KRC 歌词）'));
+  const krcPart = krcErrors.length ? krcErrors.slice(0, 3).join('；') : '无可用 KRC 候选';
+  const lrcPart = lrcErrors.length ? lrcErrors.slice(0, 2).join('；') : '未找到可用的 LRC 歌词';
+  return emptyLyric('酷狗歌词获取失败：KRC ' + krcPart + '；LRC ' + lrcPart);
 }
 
 // ---------------- 模型映射 ----------------
@@ -1525,7 +1747,309 @@ async function albumDetail(id) {
   return { album: album, tracks: tracks };
 }
 
-// ---------------- 登录（Cookie） ----------------
+// ---------------- 评论（只读） ----------------
+function dtoComment(raw) {
+  const m = asMap(raw);
+  const like = asMap(m.like);
+  return {
+    commentId: toStr(m.id, toStr(m.comment_id, toStr(m.commentid))),
+    userId: toInt(m.user_id, toInt(m.userid, toInt(m.uid))),
+    nickname: clean(stripHtml(toStr(m.user_name, toStr(m.nickname, toStr(m.username, '匿名用户'))))) || '匿名用户',
+    avatarUrl: fixImage(toStr(m.user_pic, toStr(m.userpic, toStr(m.avatar, '')))),
+    content: stripHtml(toStr(m.content, toStr(m.text, ''))).replace(/\r/g, '').trim(),
+    ipLocation: clean(toStr(m.location, toStr(m.ip_location, ''))),
+    likedCount: toInt(m.like_count, toInt(like.likenum, toInt(like.count, toInt(m.likenum, 0)))),
+    timeMs: parseDateMs(m.addtime !== undefined ? m.addtime : m.add_time),
+  };
+}
+
+async function fetchCommentsPage(hash, lim, page) {
+  const uid = state.auth ? toInt(state.auth.userId, 0) : 0;
+  const url = 'https://mcomment.kugou.com/index.php?' + encodeQuery({
+    r: 'commentsv2/getCommentWithLike',
+    code: 'fc4be23b4e972707f36b8a828a93ba8a',
+    extdata: hash,
+    p: page,
+    pagesize: lim,
+    kugouid: uid,
+    clientver: 2000,
+  });
+  const j = await getJson(url, '获取酷狗评论', { headers: { 'Referer': 'https://www.kugou.com/' } });
+  const errCode = toInt(j.err_code, toInt(j.errcode, 0));
+  if (errCode !== 0 && !Array.isArray(j.list)) {
+    throw makeErr('获取酷狗评论失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : '（错误码 ' + errCode + '）'));
+  }
+  const list = asList(j.list);
+  const items = [];
+  for (let i = 0; i < list.length; i++) {
+    const c = dtoComment(list[i]);
+    if (c.content) items.push(c);
+  }
+  const hotRaw = asList(j.hot_list && j.hot_list.length ? j.hot_list : j.hot);
+  const hot = [];
+  for (let i = 0; i < hotRaw.length; i++) {
+    const c = dtoComment(hotRaw[i]);
+    if (c.content) hot.push(c);
+  }
+  return {
+    items: items,
+    hot: hot,
+    total: toInt(j.count, toInt(j.total, items.length)),
+  };
+}
+
+async function commentsGet(songId, limit, offset) {
+  const id = toInt(songId);
+  if (id <= 0) throw makeErr('无效的曲目 ID，无法获取评论');
+  const e = getLookup(id);
+  if (!e || !e.hash) throw makeErr('未找到该歌曲的酷狗评论检索标识（本地索引缺失），请重新搜索并播放后再试');
+  const lim = clampLimit(limit, 50);
+  const off = Math.max(0, toInt(offset));
+  const page = Math.floor(off / lim) + 1;
+  const rem = off % lim;
+  const first = await fetchCommentsPage(e.hash, lim, page);
+  let items = first.items;
+  if (rem > 0) {
+    try {
+      const second = await fetchCommentsPage(e.hash, lim, page + 1);
+      items = items.slice(rem).concat(second.items);
+    } catch (_) {
+      items = items.slice(rem);
+    }
+  }
+  items = items.slice(0, lim);
+  return {
+    hot: page === 1 && rem === 0 ? first.hot : [],
+    items: items,
+    total: first.total,
+  };
+}
+
+// ---------------- MV ----------------
+async function mvDetail(id) {
+  const vid = toInt(id);
+  if (vid <= 0) throw makeErr('无效的 MV ID');
+  const detailUrl = 'https://mobiles.kugou.com/api/v3/mv/detail?' + encodeQuery({
+    video_id: vid,
+    plat: 0,
+    area_code: 1,
+  });
+  const dj = await getJson(detailUrl, '获取 MV 详情');
+  const data = asMap(dj.data);
+  const info = asMap(data.info);
+  if (!Object.keys(info).length) throw makeErr('未找到该 MV 详情（可能已下架）');
+  const hash = firstHash(info.hash, info.mvhash, data.hash);
+  if (!hash) throw makeErr('该 MV 暂无可用的公开播放标识');
+  const now = Date.now();
+  const params = webSignedParams({
+    cmd: 100,
+    hash: hash,
+    ext: 'mp4',
+    ismp3: 1,
+    ssl: 1,
+    appid: 1058,
+    srcappid: 2919,
+    clientver: 20000,
+    clienttime: now,
+    mid: now,
+    uuid: now,
+    dfid: '-',
+  });
+  const playUrl = 'https://m3ws.kugou.com/api/v1/mv/infov2?' + encodeQuery(params);
+  const pj = await getJson(playUrl, '获取 MV 播放地址', { headers: { 'Referer': 'https://m.kugou.com/' } });
+  const mvdata = asMap(pj.mvdata);
+  const urls = {};
+  const qualities = [];
+  for (const q in mvdata) {
+    const qm = asMap(mvdata[q]);
+    let down = fixStreamUrl(toStr(qm.downurl));
+    if (!down && Array.isArray(qm.backupdownurl) && qm.backupdownurl.length) {
+      down = fixStreamUrl(toStr(qm.backupdownurl[0]));
+    }
+    if (!down) continue;
+    urls[q] = down;
+    qualities.push({ key: q, url: down, bitrate: toInt(qm.bitrate, 0) });
+  }
+  if (!qualities.length) {
+    const tip = clean(toStr(pj.error, toStr(pj.play_limit_tips, toStr(info.play_limit_tips, ''))));
+    if (/付费|会员|VIP|版权|购买|受限/.test(tip)) {
+      throw makeErr('该 MV 需要付费或会员权益（' + tip + '），插件不绕过付费与版权限制');
+    }
+    throw makeErr(tip ? ('该 MV 暂不可播放：' + tip) : '该 MV 暂无可用的公开播放地址（可能受版权限制）');
+  }
+  qualities.sort(function (a, b) { return b.bitrate - a.bitrate; });
+  const best = qualities[0].url;
+  const artists = asList(info.singers);
+  let artistName = clean(stripHtml(toStr(info.singername, toStr(pj.singername, ''))));
+  if (!artistName && artists.length) {
+    const names = [];
+    for (let i = 0; i < artists.length; i++) {
+      const n = clean(toStr(asMap(artists[i]).name, toStr(asMap(artists[i]).singername)));
+      if (n) names.push(n);
+    }
+    artistName = names.join(' / ');
+  }
+  if (!artistName) artistName = '未知歌手';
+  let artistId = toInt(info.singerid, toInt(info.singer_id, 0));
+  if (!artistId && artists.length) artistId = toInt(asMap(artists[0]).id, toInt(asMap(artists[0]).singerid));
+  if (!artistId) {
+    const authors = asList(pj.authors);
+    if (authors.length) artistId = toInt(asMap(authors[0]).singerid, toInt(asMap(authors[0]).author_id));
+  }
+  let name = clean(stripHtml(toStr(info.videoname, toStr(info.songname, toStr(pj.songname, '')))));
+  if (!name) name = '未知 MV';
+  return {
+    id: toInt(info.video_id, vid),
+    name: name,
+    artistName: artistName,
+    artistId: artistId,
+    coverUrl: fixImage(toStr(info.imgurl, toStr(info.mvpic, toStr(pj.mvicon, '')))),
+    durationMs: toInt(info.mv_timelength, toInt(info.timelength, toInt(pj.timelength, 0))),
+    playCount: toInt(info.history_heat, toInt(info.play_count, toInt(pj.play_count, 0))),
+    publishTime: clean(toStr(info.publish_date, toStr(info.update_time, toStr(pj.publish_date, '')))),
+    url: best,
+    urls: urls,
+    headers: Object.assign({}, STREAM_HEADERS),
+  };
+}
+
+// ---------------- FM（公开推荐流） ----------------
+function seededShuffle(list, seed) {
+  const arr = list.slice();
+  let s = (seed >>> 0) || 0x9e3779b9;
+  for (let i = arr.length - 1; i > 0; i--) {
+    s ^= s << 13; s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5; s >>>= 0;
+    const j = s % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+async function fetchFmPlistPage(page) {
+  const url = 'https://m.kugou.com/plist/index?' + encodeQuery({ json: 'true', page: page, pagesize: 30 });
+  const j = await getJson(url, '获取酷狗公开FM歌单');
+  return asList(asMap(asMap(asMap(j.plist).list)).info);
+}
+
+async function buildFmPool(page) {
+  const pool = [];
+  const seen = {};
+  function ingest(rawList, cover) {
+    const items = normalizeTrackList(rawList, cover || '');
+    for (let i = 0; i < items.length; i++) {
+      const key = String(items[i].id);
+      if (!seen[key]) {
+        seen[key] = true;
+        pool.push(items[i]);
+      }
+    }
+  }
+  let homeErr = null;
+  let plistErr = null;
+  let home = null;
+  let plistInfo = [];
+  try {
+    home = await fetchHomeData();
+  } catch (err) {
+    homeErr = err;
+  }
+  if (home) {
+    ingest(home.data, '');
+    const specialInfo = asList(asMap(asMap(home.special).list).info);
+    for (let i = 0; i < specialInfo.length; i++) {
+      const sp = asMap(specialInfo[i]);
+      ingest(sp.songs, toStr(sp.imgurl, toStr(sp.img_9, '')));
+    }
+  }
+  try {
+    plistInfo = await fetchFmPlistPage(page);
+  } catch (err) {
+    plistErr = err;
+  }
+  for (let i = 0; i < plistInfo.length; i++) {
+    const pl = asMap(plistInfo[i]);
+    ingest(pl.songs, toStr(pl.imgurl, toStr(pl.img_9, '')));
+  }
+  flushCache();
+  if (!pool.length) {
+    throw makeErr('获取酷狗公开FM推荐失败' + (homeErr || plistErr ? '：' + cleanMsg(homeErr || plistErr) : '（暂无公开推荐曲目）'));
+  }
+  return pool;
+}
+
+async function recommendFm() {
+  const page0 = Math.max(1, toInt(state.fmPage, 1));
+  const page = ((page0 - 1) % 20) + 1;
+  const dislikedMap = {};
+  const recentMap = {};
+  for (let i = 0; i < state.fmDisliked.length; i++) dislikedMap[String(state.fmDisliked[i])] = true;
+  for (let i = 0; i < state.fmRecent.length; i++) recentMap[String(state.fmRecent[i])] = true;
+  function filterCandidates(pool) {
+    const out = [];
+    for (let i = 0; i < pool.length; i++) {
+      const key = String(pool[i].id);
+      if (!dislikedMap[key] && !recentMap[key]) out.push(pool[i]);
+    }
+    return out;
+  }
+  let pool = await buildFmPool(page);
+  let candidates = filterCandidates(pool);
+  let nextPage = page >= 20 ? 1 : page + 1;
+  if (candidates.length < 10) {
+    const fallbackPage = nextPage;
+    try {
+      const extra = await buildFmPool(fallbackPage);
+      const seen = {};
+      const merged = [];
+      for (let i = 0; i < pool.length; i++) { seen[String(pool[i].id)] = true; merged.push(pool[i]); }
+      for (let i = 0; i < extra.length; i++) {
+        if (!seen[String(extra[i].id)]) merged.push(extra[i]);
+      }
+      pool = merged;
+      candidates = filterCandidates(pool);
+      nextPage = fallbackPage >= 20 ? 1 : fallbackPage + 1;
+    } catch (_) {}
+  } else if (pool.length <= candidates.length && candidates.length < 10) {
+    // 与上一轮重合较多时不再额外请求
+  }
+  if (!candidates.length) {
+    candidates = [];
+    for (let i = 0; i < pool.length; i++) {
+      if (!dislikedMap[String(pool[i].id)]) candidates.push(pool[i]);
+    }
+  }
+  if (!candidates.length) throw makeErr('酷狗公开FM推荐暂无可播放曲目，请稍后重试');
+  const round = toInt(state.fmRound, 0) + 1;
+  state.fmRound = round;
+  state.fmPage = nextPage;
+  const picked = seededShuffle(candidates, (round * 2654435761 + page * 97) >>> 0).slice(0, 10);
+  for (let i = 0; i < picked.length; i++) {
+    state.fmRecent.push(picked[i].id);
+  }
+  if (state.fmRecent.length > FM_RECENT_LIMIT) state.fmRecent = state.fmRecent.slice(state.fmRecent.length - FM_RECENT_LIMIT);
+  saveState();
+  hostLog('recommend.fm 返回公开推荐曲目 ' + picked.length + ' 首（第 ' + page + ' 页）');
+  return picked;
+}
+
+function fmTrash(id) {
+  const tid = toInt(id);
+  if (tid <= 0) throw makeErr('无效的曲目 ID');
+  if (state.fmDisliked.indexOf(tid) < 0) state.fmDisliked.push(tid);
+  if (state.fmDisliked.length > FM_DISLIKE_LIMIT) state.fmDisliked = state.fmDisliked.slice(state.fmDisliked.length - FM_DISLIKE_LIMIT);
+  const kept = [];
+  for (let i = 0; i < state.fmRecent.length; i++) if (state.fmRecent[i] !== tid) kept.push(state.fmRecent[i]);
+  state.fmRecent = kept;
+  saveState();
+  hostLog('FM 已记录不喜欢 id=' + tid + '，后续公开推荐将排除该曲目');
+  return { ok: true };
+}
+
+// ---------------- 登录（Cookie + 扫码） ----------------
 function parsePairText(s) {
   const out = {};
   const parts = toStr(s).split(/[&;]/);
@@ -1702,6 +2226,141 @@ async function validateAuth(candRaw) {
   };
 }
 
+let qrSessions = {};
+
+function randomGuidV4() {
+  const h = md5Hex(String(Date.now()) + '|' + String(Math.random()) + '|' + String(Math.random()));
+  return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32);
+}
+
+function randomUpper(n) {
+  const chars = '1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let out = '';
+  for (let i = 0; i < n; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+  return out;
+}
+
+function newQrDevice() {
+  const guid = randomGuidV4();
+  return {
+    mid: hexToDecimalString(md5Hex(guid)),
+    uuid: '-',
+    dfid: '-',
+    appid: '1014',
+    clientver: '20489',
+    srcappid: '2919',
+    dev: randomUpper(10),
+  };
+}
+
+async function createQrLogin() {
+  const dev = newQrDevice();
+  const params = webSignedParams({
+    dfid: dev.dfid,
+    mid: dev.mid,
+    uuid: dev.uuid,
+    appid: dev.appid,
+    clientver: dev.clientver,
+    clienttime: Math.floor(Date.now() / 1000),
+    type: 1,
+    plat: 4,
+    qrcode_txt: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1005&',
+    srcappid: dev.srcappid,
+  });
+  const url = 'https://login-user.kugou.com/v2/qrcode?' + encodeQuery(params);
+  const j = await getJson(url, '获取登录二维码', {
+    noCookie: true,
+    userAgent: MUA,
+    headers: { 'Referer': 'https://www.kugou.com/' },
+  });
+  const key = clean(toStr(asMap(j.data).qrcode));
+  if (!key) {
+    const msg = clean(toStr(j.error, toStr(j.errmsg, toStr(j.message, ''))));
+    const code = toInt(j.error_code, 0);
+    throw makeErr('获取酷狗登录二维码失败' + (msg ? '：' + msg : (code ? '（错误码 ' + code + '）' : '')));
+  }
+  const keys = Object.keys(qrSessions);
+  if (keys.length >= 8) delete qrSessions[keys[0]];
+  qrSessions[key] = dev;
+  return {
+    key: key,
+    url: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=' + encodeURIComponent(key),
+  };
+}
+
+async function pollQrLogin(key) {
+  const k = clean(toStr(key));
+  if (!k) return { status: 'failed', message: '缺少二维码登录 key' };
+  const dev = qrSessions[k] || newQrDevice();
+  const params = webSignedParams({
+    dfid: dev.dfid,
+    mid: dev.mid,
+    uuid: dev.uuid,
+    appid: dev.appid,
+    clientver: dev.clientver,
+    clienttime: Math.floor(Date.now() / 1000),
+    plat: 4,
+    srcappid: dev.srcappid,
+    qrcode: k,
+    dev: dev.dev,
+  });
+  let j;
+  try {
+    j = await getJson('https://login-user.kugou.com/v2/get_userinfo_qrcode?' + encodeQuery(params), '查询扫码登录状态', {
+      noCookie: true,
+      userAgent: MUA,
+      headers: { 'Referer': 'https://www.kugou.com/' },
+    });
+  } catch (e) {
+    return { status: 'failed', message: '查询扫码状态失败：' + cleanMsg(e) };
+  }
+  const data = asMap(j.data);
+  const st = toInt(data.status, -1);
+  if (st === 4) {
+    const uid = toInt(data.userid, toInt(data.kugouid, 0));
+    const token = clean(toStr(data.token));
+    if (!uid || !token) {
+      return { status: 'failed', message: '扫码已确认但未返回完整登录凭证，请刷新二维码重试' };
+    }
+    const cand = {
+      cookies: 'userid=' + uid + '; token=' + token,
+      userId: uid,
+      token: token,
+      appid: 1014,
+      ct: Math.floor(Date.now() / 1000),
+      nickname: clean(toStr(data.nickname, toStr(data.user_name, toStr(data.username, '')))),
+      avatarUrl: fixImage(toStr(data.user_pic, toStr(data.pic, toStr(data.avatar, '')))),
+    };
+    let res;
+    try {
+      res = await validateAuth(cand);
+    } catch (e) {
+      return { status: 'failed', message: '扫码成功但登录态校验失败：' + cleanMsg(e) };
+    }
+    state.auth = res.saved;
+    saveState();
+    delete qrSessions[k];
+    hostLog('扫码登录校验成功');
+    return { status: 'authorized', message: '登录成功', account: res.user };
+  }
+  if (st === 2 || st === 3) {
+    return { status: 'scanned', message: '已扫码，请在酷狗音乐 App 中确认登录' };
+  }
+  if (st === -1 || st === 5 || st === 6) {
+    delete qrSessions[k];
+    return { status: 'expired', message: '二维码已失效，请刷新后重试' };
+  }
+  if (st === 0 || st === 1) {
+    return { status: 'waiting', message: '等待使用酷狗音乐 App 扫码' };
+  }
+  const errMsg = clean(toStr(j.error, toStr(data.error, toStr(j.message, ''))));
+  const code = toInt(j.error_code, 0);
+  return {
+    status: 'failed',
+    message: errMsg || ('扫码登录状态异常（status=' + st + (code ? '，错误码 ' + code : '') + '）'),
+  };
+}
+
 function loggedOut() {
   return { loggedIn: false };
 }
@@ -1754,6 +2413,7 @@ async function logoutAccount() {
     }
   }
   delete state.auth;
+  qrSessions = {};
   saveState();
   hostLog('已退出登录并清理本地凭证');
   return { ok: true };
@@ -1804,9 +2464,23 @@ async function dispatch(method, params) {
       const out = [];
       let lastErr = null;
       for (let k = 0; k < ids.length; k++) {
-        const e = getCache(ids[k]);
+        let e = getCache(ids[k]);
         if (!e) {
-          lastErr = makeErr('未找到酷狗曲目缓存（ID ' + ids[k] + '），请重新搜索该歌曲');
+          const lk = getLookup(ids[k]);
+          if (lk) {
+            try {
+              const r = await fetchSongInfo(lk.hash);
+              if (r && r.data) {
+                const enriched = enrichFromSongInfo({ id: ids[k], hash: lk.hash, durationMs: lk.durationMs }, r.data);
+                rememberEntry(enriched);
+                flushCache();
+                e = getCache(ids[k]) || enriched;
+              }
+            } catch (_) {}
+          }
+        }
+        if (!e) {
+          lastErr = makeErr('未找到酷狗曲目详情（ID ' + ids[k] + '），请重新搜索该歌曲');
           continue;
         }
         out.push(dtoFromCache(e));
@@ -1846,7 +2520,7 @@ async function dispatch(method, params) {
     }
     case 'playlist.tracks': {
       if (Array.isArray(p.ids) || Array.isArray(p.add) || p.add !== undefined || p.ids !== undefined) {
-        throw makeErr('酷狗插件不支持修改歌单（只读，公开网页接口不提供写操作）');
+        throw makeErr('酷狗音乐插件歌单为只读：不支持添加、移除或重排歌单曲目');
       }
       const pid = toInt(p.pid !== undefined ? p.pid : p.id);
       return await fetchPlaylistWindowById(pid, i('offset'), i('limit', 30));
@@ -1861,15 +2535,26 @@ async function dispatch(method, params) {
     case 'playlist.update':
     case 'playlist.delete':
     case 'playlist.reorder':
-      throw makeErr('酷狗插件不支持修改歌单（只读，公开网页接口不提供写操作）');
+      throw makeErr('酷狗音乐插件歌单为只读：不支持新建、收藏、编辑、删除或排序歌单');
     case 'like.set':
-      throw makeErr('酷狗插件不支持收藏歌曲（只读）');
+      throw makeErr('酷狗音乐插件歌单为只读：不支持收藏或取消收藏歌曲');
 
     // ---- 推荐 ----
     case 'recommend.playlists':
       return await recommendPlaylists();
     case 'recommend.daily':
       return await recommendDaily();
+    case 'recommend.fm':
+      return await recommendFm();
+    case 'fm.trash':
+      return fmTrash(i('id'));
+
+    // ---- 评论（只读） ----
+    case 'comments.get':
+      return await commentsGet(i('id'), i('limit', 20), i('offset', 0));
+    case 'comments.add':
+    case 'comments.delete':
+      throw makeErr('酷狗音乐插件评论为只读：公开网页接口不支持发布或删除评论');
 
     // ---- 榜单 ----
     case 'charts.list':
@@ -1901,14 +2586,15 @@ async function dispatch(method, params) {
     case 'auth.logout':
       return await logoutAccount();
     case 'auth.qr.create':
+      return await createQrLogin();
     case 'auth.qr.poll':
-      throw makeErr('酷狗插件暂不支持扫码登录，请使用 Cookie 登录');
+      return await pollQrLogin(s('key'));
     case 'auth.login.phone':
     case 'auth.login.sms':
     case 'auth.sms.send':
-      throw makeErr('酷狗插件暂不支持手机号或验证码登录，请使用 Cookie 登录');
+      throw makeErr('酷狗插件暂不支持手机号或短信登录（公开网页短信接口需要额外加密与风控校验），请使用扫码或 Cookie 登录');
     case 'mv.detail':
-      throw makeErr('该歌曲暂无可用 MV');
+      return await mvDetail(i('id'));
   }
 
   const e = new Error('method not found: ' + m);
