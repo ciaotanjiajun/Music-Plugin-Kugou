@@ -1,0 +1,71 @@
+name: Publish KuGou plugin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/kugou/plugin.js'
+      - '.github/workflows/release-kugou.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-kugou:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read plugin version
+        id: ver
+        shell: bash
+        run: |
+          v=$(sed -n 's/^ \* @version //p' plugins/kugou/plugin.js | head -n 1 | tr -d '\r')
+          if [ -z "$v" ]; then echo 'missing @version' >&2; exit 1; fi
+          # 与主程序一致的双通道口径：
+          #   正式版 YYYY.MM.DD   → 普通 GitHub Release（Latest，附 kugou.js）
+          #   测试版 YYYY.MM.DD.N → Pre-release（prerelease=true，附 kugou.js，不影响 Latest；N = 当天第 N 版）
+          if ! [[ "$v" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[1-9][0-9]*)?$ ]]; then
+            echo "invalid @version '$v': expected YYYY.MM.DD (stable) or YYYY.MM.DD.N (test)" >&2
+            exit 1
+          fi
+          if [[ "$v" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Plugin version: $v"
+
+      - name: Publish GitHub Release (stable Latest / test Pre-release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="kugou-v${{ steps.ver.outputs.version }}"
+          pre_flag="${{ steps.ver.outputs.prerelease }}"
+          cp plugins/kugou/plugin.js kugou.js
+          sha=$(sha256sum kugou.js | awk '{print $1}')
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # 已发布版本不可覆盖：同一 tag 下 kugou.js 必须与已上传资产字节一致；
+            # 摘要不同说明改了 plugin.js 却没升 @version，直接失败，禁止静默覆盖已发布产物。
+            existing=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.assets[] | select(.name == "kugou.js") | .digest' | sed 's/^sha256://')
+            if [ "$existing" != "$sha" ]; then
+              echo "::error::${tag} 已发布，且已上传的 kugou.js 与本次构建摘要不同（现有 ${existing:-<无>} / 本次 ${sha}）。已发布版本不可覆盖：请递增 plugins/kugou/plugin.js 的 @version 后重新推送。"
+              exit 1
+            fi
+            echo "${tag} 已发布且摘要一致（${sha}），无需重新上传。"
+            if [ "$pre_flag" = "true" ]; then
+              gh release edit "$tag" --prerelease >/dev/null
+            fi
+          else
+            pre=()
+            if [ "$pre_flag" = "true" ]; then pre+=(--prerelease); fi
+            gh release create "$tag" kugou.js \
+              --title "酷狗音乐插件 ${{ steps.ver.outputs.version }}" \
+              "${pre[@]}" \
+              --notes "自动发布自 main@${GITHUB_SHA}。SHA256: \`$sha\`"
+          fi

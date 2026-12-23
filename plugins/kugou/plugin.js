@@ -1,0 +1,1919 @@
+/**
+ * @id kugou
+ * @name 酷狗音乐
+ * @version 2026.12.24.1
+ * @author ciaotanjiajun
+ * @description 酷狗音乐在线源 | 统一协议 v1 | Windows / Android 共用同一份纯 JavaScript 插件，联网统一经 musicHost.request
+ * @capabilities search,track,stream,lyric,playlist,recommend,recommend.public,chart,artist,album,auth,auth.cookie
+ * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
+ */
+
+const PLUGIN_VERSION = '2026.12.24.1';
+const PROTOCOL_VERSION = 1;
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const CACHE_LIMIT = 1200;
+const CHART_ID_BASE = 900000000;
+const STREAM_HEADERS = { 'User-Agent': UA, 'Referer': 'https://www.kugou.com/' };
+
+// ---------------- 基础工具 ----------------
+function asMap(v) {
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+}
+function asList(v) {
+  return Array.isArray(v) ? v : [];
+}
+function toStr(v, def) {
+  if (v === undefined || v === null) return def === undefined ? '' : def;
+  return String(v);
+}
+function clean(s) {
+  return toStr(s).replace(/^\ufeff/, '').replace(/\s+/g, ' ').trim();
+}
+function toInt(v, def) {
+  const d = def === undefined ? 0 : def;
+  if (typeof v === 'number' && isFinite(v)) return v < 0 ? Math.ceil(v) : Math.floor(v);
+  const s = toStr(v).trim();
+  if (!s) return d;
+  const m = s.match(/-?\d+/);
+  if (!m) return d;
+  const n = parseInt(m[0], 10);
+  return isFinite(n) ? n : d;
+}
+function toNum(v, def) {
+  const d = def === undefined ? 0 : def;
+  if (typeof v === 'number' && isFinite(v)) return v;
+  const s = toStr(v).trim();
+  if (!s) return d;
+  const n = Number(s);
+  return isFinite(n) ? n : d;
+}
+function encodeQuery(params) {
+  const parts = [];
+  for (const k in params) {
+    if (!Object.prototype.hasOwnProperty.call(params, k)) continue;
+    const v = params[k];
+    if (v === undefined || v === null) continue;
+    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+  }
+  return parts.join('&');
+}
+function stripHtml(s) {
+  return toStr(s)
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);/gi, function (_, h) {
+      const n = parseInt(h, 16);
+      return isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/&#(\d+);/g, function (_, d) {
+      const n = parseInt(d, 10);
+      return isFinite(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    });
+}
+function fixImage(url) {
+  let u = clean(toStr(url));
+  if (!u) return '';
+  if (u.indexOf('//') === 0) u = 'https:' + u;
+  else if (/^http:\/\//i.test(u)) u = u.replace(/^http:\/\//i, 'https://');
+  u = u.replace(/\{size\}/g, '400').replace(/\{[a-z]+\}/gi, '400');
+  return u;
+}
+function fixStreamUrl(url) {
+  let u = clean(toStr(url));
+  if (!u) return '';
+  if (u.indexOf('//') === 0) u = 'https:' + u;
+  else if (/^http:\/\//i.test(u)) u = u.replace(/^http:\/\//i, 'https://');
+  return u;
+}
+function validHash(v) {
+  const s = clean(toStr(v)).toUpperCase();
+  return /^[0-9A-F]{32}$/.test(s) ? s : '';
+}
+function firstHash() {
+  for (let i = 0; i < arguments.length; i++) {
+    const h = validHash(arguments[i]);
+    if (h) return h;
+  }
+  return '';
+}
+function safeDecode(s) {
+  let v = toStr(s).replace(/\+/g, ' ');
+  v = v.replace(/%u([0-9a-fA-F]{4})/g, function (_, h) {
+    return String.fromCharCode(parseInt(h, 16));
+  });
+  try {
+    return decodeURIComponent(v);
+  } catch (_) {
+    return v;
+  }
+}
+function parseDateMs(v) {
+  if (typeof v === 'number' && isFinite(v)) {
+    const n = Math.floor(v);
+    return n > 0 && n < 100000000000 ? n * 1000 : n;
+  }
+  const s = clean(toStr(v));
+  if (!s) return 0;
+  const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (m) {
+    const utc = Date.UTC(
+      parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10),
+      parseInt(m[4] || '0', 10) - 8, parseInt(m[5] || '0', 10), parseInt(m[6] || '0', 10)
+    );
+    return isFinite(utc) ? utc : 0;
+  }
+  const t = Date.parse(s);
+  return isFinite(t) ? t : 0;
+}
+function cleanMsg(e) {
+  const m = e && e.message ? String(e.message) : String(e || '');
+  return m.length > 160 ? m.slice(0, 160) + '…' : m;
+}
+function makeErr(message, code) {
+  const e = new Error(message);
+  if (code) e.code = code;
+  return e;
+}
+
+// ---------------- 宿主 ----------------
+function getHost() {
+  return typeof musicHost !== 'undefined' && musicHost ? musicHost : null;
+}
+function hostLog(msg) {
+  try {
+    const h = getHost();
+    if (h && typeof h.log === 'function') h.log('[kugou] ' + String(msg));
+  } catch (_) {}
+}
+
+let state = {};
+function loadState() {
+  let saved = {};
+  try {
+    const h = getHost();
+    saved = h && h.state && typeof h.state === 'object' ? h.state : {};
+  } catch (_) {
+    saved = {};
+  }
+  state = Object.assign({}, saved);
+  if (!state.tracks || typeof state.tracks !== 'object' || Array.isArray(state.tracks)) state.tracks = {};
+  if (!state.auth || typeof state.auth !== 'object' || Array.isArray(state.auth)) delete state.auth;
+}
+function saveState() {
+  try {
+    const h = getHost();
+    if (h && typeof h.saveState === 'function') h.saveState(state);
+  } catch (e) {
+    hostLog('保存状态失败：' + cleanMsg(e));
+  }
+}
+loadState();
+
+let cacheDirty = false;
+function pruneCache() {
+  const keys = Object.keys(state.tracks);
+  if (keys.length <= CACHE_LIMIT) return;
+  const removeCount = keys.length - CACHE_LIMIT;
+  for (let i = 0; i < removeCount; i++) delete state.tracks[keys[i]];
+}
+function flushCache() {
+  if (!cacheDirty) return;
+  cacheDirty = false;
+  pruneCache();
+  saveState();
+}
+function getCache(id) {
+  const key = String(toInt(id));
+  const e = state.tracks[key];
+  return e && typeof e === 'object' ? e : null;
+}
+function rememberEntry(entry) {
+  if (!entry || !entry.id) return null;
+  const key = String(entry.id);
+  const old = state.tracks[key] && typeof state.tracks[key] === 'object' ? state.tracks[key] : {};
+  const next = Object.assign({}, old);
+  const textFields = ['hash', 'hqHash', 'sqHash', 'superHash', 'name', 'artistName', 'albumName', 'coverUrl'];
+  for (let i = 0; i < textFields.length; i++) {
+    const k = textFields[i];
+    if (entry[k]) next[k] = entry[k];
+  }
+  if (entry.albumId) next.albumId = toInt(entry.albumId);
+  if (entry.durationMs) next.durationMs = toInt(entry.durationMs);
+  if (entry.payType !== undefined && entry.payType !== -1) next.payType = toInt(entry.payType, -1);
+  if (entry.privilege !== undefined && entry.privilege !== null) next.privilege = toInt(entry.privilege);
+  if (Array.isArray(entry.artists) && entry.artists.length) {
+    const freshUnknown = entry.artists.length === 1 && entry.artists[0].name === '未知歌手';
+    if (!freshUnknown || !Array.isArray(old.artists) || !old.artists.length) next.artists = entry.artists;
+  }
+  next.id = toInt(entry.id);
+  state.tracks[key] = next;
+  cacheDirty = true;
+  return next;
+}
+
+// ---------------- 网络 ----------------
+function pickUA(url) {
+  const u = toStr(url);
+  if (u.indexOf('songsearch.kugou.com') >= 0 || u.indexOf('lyrics.kugou.com') >= 0) return UA;
+  if (u.indexOf('kugou.com') >= 0) return MUA;
+  return UA;
+}
+async function rawRequest(url, opts) {
+  const o = opts || {};
+  const h = getHost();
+  if (!h || typeof h.request !== 'function') throw makeErr('宿主未提供网络请求能力');
+  const headers = {
+    'User-Agent': o.userAgent || pickUA(url),
+    'Accept': 'application/json,text/plain,*/*',
+  };
+  if (toStr(url).indexOf('kugou.com') >= 0) headers['Referer'] = 'https://www.kugou.com/';
+  const extra = asMap(o.headers);
+  for (const k in extra) {
+    if (extra[k] !== undefined && extra[k] !== null) headers[k] = String(extra[k]);
+  }
+  if (!o.noCookie && state.auth && state.auth.cookies && toStr(url).indexOf('kugou.com') >= 0) {
+    let hasCookie = false;
+    for (const k in headers) if (k.toLowerCase() === 'cookie') hasCookie = true;
+    if (!hasCookie) headers['Cookie'] = state.auth.cookies;
+  }
+  let resp;
+  try {
+    resp = await h.request({ url: url, method: o.method || 'GET', headers: headers, body: o.body });
+  } catch (e) {
+    throw makeErr('网络请求失败，请检查网络连接后重试（' + cleanMsg(e) + '）');
+  }
+  if (!resp || typeof resp !== 'object') throw makeErr('宿主网络请求返回异常');
+  return resp;
+}
+async function getJson(url, label, opts) {
+  const resp = await rawRequest(url, opts);
+  const status = toInt(resp.status, 0);
+  if (status < 200 || status >= 300) throw makeErr((label || '请求') + '失败（HTTP ' + status + '）');
+  const text = toStr(resp.body).replace(/^\ufeff/, '');
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    throw makeErr((label || '请求') + '返回异常（非 JSON 数据）');
+  }
+}
+
+// ---------------- 曲目模型与缓存 ----------------
+function makeArtists(raw) {
+  const m = asMap(raw);
+  const info = asMap(m.audio_info);
+  const albumInfo = asMap(m.album_info);
+  const out = [];
+  function pushArtist(name, id) {
+    const n = clean(stripHtml(toStr(name)));
+    if (!n) return;
+    out.push({ id: toInt(id), name: n });
+  }
+  const authors = asList(m.authors);
+  for (let i = 0; i < authors.length; i++) {
+    const a = asMap(authors[i]);
+    const ab = asMap(a.base);
+    pushArtist(
+      toStr(a.author_name, toStr(a.authorName, toStr(a.name, toStr(ab.author_name, toStr(ab.name))))),
+      toInt(a.author_id, toInt(a.authorId, toInt(a.id, toInt(ab.author_id, toInt(ab.id)))))
+    );
+  }
+  if (!out.length && Array.isArray(m.Singers)) {
+    const singers = m.Singers;
+    for (let i = 0; i < singers.length; i++) {
+      const s = asMap(singers[i]);
+      pushArtist(toStr(s.name, toStr(s.singername, toStr(s.author_name))), toInt(s.id, toInt(s.singerid, toInt(s.author_id))));
+    }
+  }
+  if (!out.length) {
+    const names = clean(stripHtml(toStr(
+      m.SingerName,
+      toStr(m.singerName, toStr(m.singername, toStr(m.author_name, toStr(m.artistName, toStr(m.singername_radio, '')))))
+    )));
+    if (names) {
+      const parts = names.split(/\s*[、,，]\s*/);
+      for (let i = 0; i < parts.length; i++) pushArtist(parts[i], 0);
+    }
+  }
+  if (!out.length) out.push({ id: 0, name: '未知歌手' });
+  return out;
+}
+
+function extractTrack(raw, fallbackCover) {
+  const m = asMap(raw);
+  if (!Object.keys(m).length) return null;
+  const info = asMap(m.audio_info);
+  const albumInfo = asMap(m.album_info);
+  const trans = asMap(m.trans_param);
+
+  const hash = firstHash(m.hash, m.FileHash, info.hash, info.hash_128, m.fileHash);
+  const hqHash = firstHash(m.hash_high, m.HQFileHash, m['320hash'], m['320Hash'], m.hash_320, m.hashHigh, info.hash_320, info.hash_high);
+  const sqHash = firstHash(m.sqhash, m.SQFileHash, info.hash_flac, m.sqHash);
+  const superHash = firstHash(m.hash_super, m.SuperFileHash, info.hash_super, m.superhash);
+  const mainHash = hash || hqHash || sqHash || superHash;
+  if (!mainHash) return null;
+
+  const artists = makeArtists(m);
+  const coverRaw = m.album_sizable_cover || m.album_img || m.imgUrl || m.Image || m.AlbumImage ||
+    trans.union_cover || m.sizable_cover || albumInfo.imgurl || albumInfo.sizable_cover || albumInfo.cover || fallbackCover || '';
+  const coverUrl = fixImage(coverRaw);
+
+  let durationMs = 0;
+  if (m.durationMs !== undefined && m.durationMs !== null) {
+    durationMs = toInt(m.durationMs);
+  } else if (info.duration !== undefined && info.duration !== null) {
+    const v = toInt(info.duration);
+    durationMs = v > 10000 ? v : v * 1000;
+  } else if (m.Duration !== undefined && m.Duration !== null) {
+    durationMs = toInt(m.Duration) * 1000;
+  } else if (m.duration !== undefined && m.duration !== null) {
+    const v = toInt(m.duration);
+    durationMs = v > 10000 ? v : v * 1000;
+  } else if (m.timeLength !== undefined && m.timeLength !== null) {
+    durationMs = toInt(m.timeLength) * 1000;
+  } else if (info.duration_128 !== undefined) {
+    durationMs = toInt(info.duration_128);
+  }
+  if (durationMs < 0) durationMs = 0;
+
+  const albumId = toInt(m.album_id) || toInt(m.AlbumID) || toInt(m.albumid) || toInt(albumInfo.album_id) || toInt(albumInfo.albumid);
+  const albumName = clean(stripHtml(
+    m.album_name || m.AlbumName || m.albumName || albumInfo.album_name || albumInfo.albumname || ''
+  ));
+
+  let name = clean(stripHtml(
+    m.songname || m.songName || m.SongName || m.audio_name || m.audioName || m.name || ''
+  ));
+  if (!name) {
+    const fn = clean(stripHtml(toStr(m.filename, toStr(m.FileName, ''))));
+    const sep = fn.indexOf(' - ');
+    name = sep >= 0 ? clean(fn.slice(sep + 3)) : fn;
+  }
+  if (!name) name = '未知曲目';
+
+  let id = toInt(
+    m.album_audio_id,
+    toInt(m.AlbumAudioID, toInt(m.MixSongID, toInt(m.albumAudioId, toInt(m.EMixSongID))))
+  );
+  if (!id && /^\d+$/.test(clean(toStr(m.ID)))) id = toInt(m.ID);
+  if (!id) id = toInt(m.audio_id, toInt(m.Audioid, toInt(m.audioId, toInt(info.audio_id))));
+  if (!id) id = parseInt(mainHash.slice(0, 13), 16);
+  if (!id || !isFinite(id)) return null;
+
+  const payType = toInt(m.pay_type, toInt(m.PayType, -1));
+  const privilege = toInt(m.privilege, toInt(m.Privilege, 0));
+  const tags = [];
+  if (sqHash) tags.push('sq');
+  if (superHash) tags.push('hires');
+  if (payType === 3 || privilege >= 8) tags.push('vip');
+
+  const artistName = artists.map(function (a) { return a.name; }).join(' / ');
+  const dto = {
+    id: id,
+    name: name,
+    artists: artists,
+    albumId: albumId,
+    albumName: albumName,
+    coverUrl: coverUrl,
+    durationMs: durationMs,
+    mvId: 0,
+    tags: tags,
+  };
+  const entry = {
+    id: id,
+    hash: mainHash,
+    hqHash: hqHash,
+    sqHash: sqHash,
+    superHash: superHash,
+    albumId: albumId,
+    albumName: albumName,
+    name: name,
+    artistName: artistName,
+    artists: artists,
+    coverUrl: coverUrl,
+    durationMs: durationMs,
+    payType: payType,
+    privilege: privilege,
+  };
+  return { dto: dto, entry: entry, cacheKey: String(id) };
+}
+
+function dtoFromCache(e) {
+  const m = asMap(e);
+  let artists = [];
+  const rawArtists = asList(m.artists);
+  for (let i = 0; i < rawArtists.length; i++) {
+    const a = asMap(rawArtists[i]);
+    const n = clean(toStr(a.name));
+    if (n) artists.push({ id: toInt(a.id), name: n });
+  }
+  if (!artists.length) artists.push({ id: 0, name: clean(toStr(m.artistName, '未知歌手')) || '未知歌手' });
+  const tags = [];
+  if (toStr(m.sqHash)) tags.push('sq');
+  if (toStr(m.superHash)) tags.push('hires');
+  if (toInt(m.payType, -1) === 3 || toInt(m.privilege, 0) >= 8) tags.push('vip');
+  return {
+    id: toInt(m.id),
+    name: clean(toStr(m.name, '未知曲目')) || '未知曲目',
+    artists: artists,
+    albumId: toInt(m.albumId),
+    albumName: clean(toStr(m.albumName)),
+    coverUrl: fixImage(toStr(m.coverUrl)),
+    durationMs: toInt(m.durationMs),
+    mvId: 0,
+    tags: tags,
+  };
+}
+
+function normalizeTrackList(rawList, fallbackCover) {
+  const list = asList(rawList);
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < list.length; i++) {
+    const ex = extractTrack(list[i], fallbackCover);
+    if (!ex) continue;
+    const key = ex.cacheKey;
+    const existed = getCache(ex.dto.id);
+    if (existed) {
+      if (!ex.dto.coverUrl && existed.coverUrl) ex.dto.coverUrl = existed.coverUrl;
+      if (!ex.dto.albumName && existed.albumName) ex.dto.albumName = existed.albumName;
+      const freshUnknown = ex.dto.artists.length === 1 && ex.dto.artists[0].name === '未知歌手';
+      if (freshUnknown && Array.isArray(existed.artists) && existed.artists.length) {
+        const oldArtists = existed.artists.map(function (a) { return { id: toInt(a.id), name: toStr(a.name) }; })
+          .filter(function (a) { return a.name; });
+        if (oldArtists.length) ex.dto.artists = oldArtists;
+      }
+    }
+    if (!seen[key]) {
+      rememberEntry(ex.entry);
+      seen[key] = true;
+    }
+    out.push(ex.dto);
+  }
+  return out;
+}
+
+function pageResult(items, total, offset, limit) {
+  const off = Math.max(0, toInt(offset));
+  const lim = Math.max(1, toInt(limit, 30));
+  const totalRaw = toInt(total, 0);
+  const t = totalRaw > 0 ? totalRaw : (items.length ? off + items.length : 0);
+  return {
+    items: items,
+    total: t,
+    limit: lim,
+    offset: off,
+    hasMore: off + items.length < t,
+  };
+}
+function clampLimit(limit, max) {
+  const n = toInt(limit, 30);
+  if (n < 1) return 1;
+  return n > max ? max : n;
+}
+
+// ---------------- 播放地址 ----------------
+async function fetchSongInfo(hash) {
+  const url = 'https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=' + encodeURIComponent(hash);
+  let j;
+  try {
+    j = await getJson(url, '获取播放地址', { headers: { 'Referer': 'https://m.kugou.com/' } });
+  } catch (e) {
+    return { ok: false, restricted: false, network: true, message: cleanMsg(e) };
+  }
+  const status = toInt(j.status, 0);
+  const err = clean(toStr(j.error, toStr(j.errmsg, toStr(j.message, ''))));
+  let streamUrl = fixStreamUrl(j.url);
+  if (!streamUrl) {
+    const backups = Array.isArray(j.backup_url) ? j.backup_url : (toStr(j.backup_url) ? [j.backup_url] : []);
+    for (let i = 0; i < backups.length; i++) {
+      const u = fixStreamUrl(backups[i]);
+      if (u) {
+        streamUrl = u;
+        break;
+      }
+    }
+  }
+  if (status === 1 && toInt(j.errcode, 0) === 0 && streamUrl) {
+    return { ok: true, url: streamUrl, data: j };
+  }
+  const combined = (err + ' ' + clean(toStr(j.errmsg)) + ' ' + clean(toStr(j.message))).trim();
+  const restricted = /付费|购买|会员|VIP|vip|数字专辑|专辑购买|版权/.test(combined) ||
+    toInt(j.pay_type, 0) === 3 || toInt(j.privilege, 0) >= 8;
+  if (restricted) {
+    return {
+      ok: false,
+      restricted: true,
+      message: err ? ('该歌曲需要付费或会员权益（' + err + '），插件不绕过付费与版权限制') : '该歌曲需要付费或会员权益，插件不绕过付费与版权限制',
+    };
+  }
+  if (/下架|不存在|无效|参数/.test(combined)) {
+    return { ok: false, restricted: false, message: '该歌曲暂无可用的公开音源（可能已下架或版权受限）' };
+  }
+  return {
+    ok: false,
+    restricted: false,
+    message: err ? ('无法获取播放地址：' + err) : '无法获取播放地址（可能无版权或仅限酷狗客户端播放）',
+  };
+}
+
+function qualityCandidates(e, br) {
+  const list = [];
+  const seen = {};
+  function add(h, label) {
+    const v = validHash(h);
+    if (!v || seen[v]) return;
+    seen[v] = true;
+    list.push({ hash: v, label: label });
+  }
+  let want = toInt(br, 128000);
+  if (want > 0 && want < 1000) want = want * 1000;
+  if (want >= 999000) {
+    add(e.superHash, 'Hi-Res');
+    add(e.sqHash, 'SQ');
+    add(e.hqHash, 'HQ');
+    add(e.hash, '128K');
+  } else if (want >= 320000) {
+    add(e.sqHash, 'SQ');
+    add(e.hqHash, 'HQ');
+    add(e.hash, '128K');
+  } else if (want >= 192000) {
+    add(e.hqHash, 'HQ');
+    add(e.hash, '128K');
+  } else {
+    add(e.hash, '128K');
+    add(e.hqHash, 'HQ');
+    add(e.sqHash, 'SQ');
+  }
+  return list;
+}
+
+function enrichFromSongInfo(entry, j) {
+  const info = asMap(j);
+  const updated = Object.assign({}, entry);
+  if (!updated.hash) updated.hash = validHash(info.hash);
+  if (!updated.coverUrl) {
+    updated.coverUrl = fixImage(toStr(info.album_img, toStr(info.imgUrl, toStr(info.albumImage))));
+  }
+  if (!updated.name) updated.name = clean(stripHtml(toStr(info.songName)));
+  if (!updated.durationMs) updated.durationMs = toInt(info.timeLength) * 1000;
+  if (!updated.albumId) updated.albumId = toInt(info.albumid, toInt(info.req_albumid));
+  if (!updated.artistName) updated.artistName = clean(toStr(info.author_name));
+  if (!updated.artists || !updated.artists.length) {
+    const authors = asList(info.authors);
+    const arr = [];
+    for (let i = 0; i < authors.length; i++) {
+      const a = asMap(authors[i]);
+      const n = clean(toStr(a.author_name, toStr(a.name)));
+      if (n) arr.push({ id: toInt(a.author_id, toInt(a.id)), name: n });
+    }
+    if (arr.length) updated.artists = arr;
+  }
+  updated.actualBitRate = toInt(info.bitRate);
+  updated.extName = clean(toStr(info.extName));
+  return updated;
+}
+
+async function resolveOneTrack(id, br) {
+  const e = getCache(id);
+  if (!e || !e.id) throw makeErr('未找到酷狗曲目缓存（ID ' + id + '），请重新搜索该歌曲后再播放');
+  const candidates = qualityCandidates(e, br);
+  if (!candidates.length) throw makeErr('该曲目缺少可用音源标识，无法获取播放地址');
+  let lastMessage = '';
+  let restrictedMessage = '';
+  let networkMessage = '';
+  for (let i = 0; i < candidates.length; i++) {
+    const r = await fetchSongInfo(candidates[i].hash);
+    if (r.ok) {
+      const updated = enrichFromSongInfo(e, r.data);
+      rememberEntry(updated);
+      hostLog('stream.resolve 成功 id=' + id + ' 请求音质=' + candidates[i].label + ' 实际码率=' + (toInt(r.data.bitRate) || '未知'));
+      return { url: r.url, headers: Object.assign({}, STREAM_HEADERS) };
+    }
+    if (r.restricted) {
+      restrictedMessage = r.message;
+      continue;
+    }
+    if (r.network) {
+      networkMessage = r.message;
+      continue;
+    }
+    lastMessage = r.message;
+  }
+  if (restrictedMessage) throw makeErr(restrictedMessage);
+  if (lastMessage) throw makeErr(lastMessage);
+  if (networkMessage) throw makeErr(networkMessage);
+  throw makeErr('未获取到可用播放地址（可能无版权或已下架）');
+}
+
+function parseIdList(value) {
+  const out = [];
+  function add(v) {
+    if (typeof v === 'string' && v.indexOf(',') >= 0) {
+      const parts = v.split(',');
+      for (let i = 0; i < parts.length; i++) add(parts[i]);
+      return;
+    }
+    const n = toInt(v, 0);
+    if (n > 0) out.push(n);
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) add(value[i]);
+  } else if (value !== undefined && value !== null) {
+    add(value);
+  }
+  return out;
+}
+
+// ---------------- 歌词（LRC + 纯 JS KRC/zlib/逐字转换） ----------------
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_MAP = (function () {
+  const m = [];
+  for (let i = 0; i < 128; i++) m.push(-1);
+  for (let i = 0; i < B64_CHARS.length; i++) m[B64_CHARS.charCodeAt(i)] = i;
+  return m;
+})();
+
+function base64ToBytes(input) {
+  const s = toStr(input).replace(/[^A-Za-z0-9+/=]/g, '');
+  const out = [];
+  for (let i = 0; i < s.length; i += 4) {
+    const c0 = B64_MAP[s.charCodeAt(i)] || 0;
+    const c1 = i + 1 < s.length ? B64_MAP[s.charCodeAt(i + 1)] : -1;
+    const c2 = i + 2 < s.length ? B64_MAP[s.charCodeAt(i + 2)] : -1;
+    const c3 = i + 3 < s.length ? B64_MAP[s.charCodeAt(i + 3)] : -1;
+    out.push(((c0 << 2) | ((c1 < 0 ? 0 : c1) >> 4)) & 255);
+    if (c2 >= 0) {
+      out.push((((c1 & 15) << 4) | (c2 >> 2)) & 255);
+      if (c3 >= 0) out.push((((c2 & 3) << 6) | c3) & 255);
+    }
+  }
+  return out;
+}
+
+function utf8Decode(bytes) {
+  const parts = [];
+  const n = bytes.length;
+  let i = 0;
+  if (n >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3;
+  while (i < n) {
+    const b0 = bytes[i++];
+    let cp = 0xfffd;
+    if (b0 < 0x80) cp = b0;
+    else if ((b0 & 0xe0) === 0xc0 && i < n) {
+      const b1 = bytes[i++];
+      cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) cp = 0xfffd;
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < n) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800) cp = 0xfffd;
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < n) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      const b3 = bytes[i++];
+      cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) cp = 0xfffd;
+    }
+    if (cp >= 0x10000) {
+      const v = cp - 0x10000;
+      parts.push(String.fromCharCode(0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff)));
+    } else {
+      parts.push(String.fromCharCode(cp));
+    }
+  }
+  return parts.join('').replace(/^\ufeff/, '');
+}
+
+function buildHuffman(lengths) {
+  const counts = [];
+  for (let i = 0; i <= 15; i++) counts.push(0);
+  let maxBits = 0;
+  for (let i = 0; i < lengths.length; i++) {
+    const len = lengths[i];
+    if (len > 15) throw makeErr('KRC 解压失败（Huffman 长度异常）');
+    if (len > 0) {
+      counts[len]++;
+      if (len > maxBits) maxBits = len;
+    }
+  }
+  const nextCode = [];
+  for (let i = 0; i <= 15; i++) nextCode.push(0);
+  let code = 0;
+  for (let bits = 1; bits <= 15; bits++) {
+    code = (code + counts[bits - 1]) << 1;
+    nextCode[bits] = code;
+  }
+  const tables = [];
+  for (let i = 0; i <= maxBits; i++) tables.push(null);
+  for (let i = 1; i <= maxBits; i++) tables[i] = {};
+  for (let sym = 0; sym < lengths.length; sym++) {
+    const len = lengths[sym];
+    if (!len) continue;
+    tables[len][nextCode[len]++] = sym;
+  }
+  return { tables: tables, maxBits: maxBits };
+}
+
+function fixedTrees() {
+  const lit = [];
+  for (let i = 0; i <= 287; i++) {
+    if (i <= 143) lit.push(8);
+    else if (i <= 255) lit.push(9);
+    else if (i <= 279) lit.push(7);
+    else lit.push(8);
+  }
+  const dist = [];
+  for (let i = 0; i < 32; i++) dist.push(5);
+  return { lit: buildHuffman(lit), dist: buildHuffman(dist) };
+}
+
+const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+function inflateZlib(bytes) {
+  if (bytes.length < 6) throw makeErr('KRC 解压失败（数据过短）');
+  const cmf = bytes[0];
+  const flg = bytes[1];
+  if ((cmf & 0x0f) !== 8) throw makeErr('KRC 解压失败（非 deflate 数据）');
+  let pos = 2;
+  if (flg & 0x20) pos += 4;
+  let bitPos = pos * 8;
+  function readBits(n) {
+    let v = 0;
+    for (let i = 0; i < n; i++) {
+      const idx = bitPos >> 3;
+      if (idx >= bytes.length) throw makeErr('KRC 解压失败（数据不完整）');
+      const bit = (bytes[idx] >> (bitPos & 7)) & 1;
+      v |= bit << i;
+      bitPos++;
+    }
+    return v;
+  }
+  function decode(tree) {
+    let code = 0;
+    for (let len = 1; len <= tree.maxBits; len++) {
+      code = (code << 1) | readBits(1);
+      const table = tree.tables[len];
+      if (table && table[code] !== undefined) return table[code];
+    }
+    throw makeErr('KRC 解压失败（Huffman 解码错误）');
+  }
+  const fixed = fixedTrees();
+  const out = [];
+  let lastBlock = false;
+  while (!lastBlock) {
+    lastBlock = readBits(1) === 1;
+    const type = readBits(2);
+    if (type === 0) {
+      bitPos = (bitPos + 7) & ~7;
+      const len = readBits(16);
+      const nlen = readBits(16);
+      if ((len ^ 0xffff) !== nlen) throw makeErr('KRC 解压失败（存储块长度错误）');
+      for (let i = 0; i < len; i++) out.push(readBits(8));
+    } else if (type === 1 || type === 2) {
+      let litTree;
+      let distTree;
+      if (type === 1) {
+        litTree = fixed.lit;
+        distTree = fixed.dist;
+      } else {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLens = [];
+        for (let i = 0; i < 19; i++) clLens.push(0);
+        for (let i = 0; i < hclen; i++) clLens[CL_ORDER[i]] = readBits(3);
+        const clTree = buildHuffman(clLens);
+        const lens = [];
+        const total = hlit + hdist;
+        while (lens.length < total) {
+          const sym = decode(clTree);
+          if (sym < 16) lens.push(sym);
+          else if (sym === 16) {
+            if (!lens.length) throw makeErr('KRC 解压失败（重复码错误）');
+            const rep = readBits(2) + 3;
+            const prev = lens[lens.length - 1];
+            for (let i = 0; i < rep && lens.length < total; i++) lens.push(prev);
+          } else if (sym === 17) {
+            const rep = readBits(3) + 3;
+            for (let i = 0; i < rep && lens.length < total; i++) lens.push(0);
+          } else if (sym === 18) {
+            const rep = readBits(7) + 11;
+            for (let i = 0; i < rep && lens.length < total; i++) lens.push(0);
+          } else {
+            throw makeErr('KRC 解压失败（码长符号错误）');
+          }
+        }
+        litTree = buildHuffman(lens.slice(0, hlit));
+        distTree = buildHuffman(lens.slice(hlit, total));
+      }
+      while (true) {
+        const sym = decode(litTree);
+        if (sym < 256) {
+          out.push(sym);
+        } else if (sym === 256) {
+          break;
+        } else {
+          const li = sym - 257;
+          if (li < 0 || li >= LEN_BASE.length) throw makeErr('KRC 解压失败（长度码越界）');
+          let len = LEN_BASE[li];
+          if (LEN_EXTRA[li]) len += readBits(LEN_EXTRA[li]);
+          const di = decode(distTree);
+          if (di < 0 || di >= DIST_BASE.length) throw makeErr('KRC 解压失败（距离码越界）');
+          let dist = DIST_BASE[di];
+          if (DIST_EXTRA[di]) dist += readBits(DIST_EXTRA[di]);
+          if (!dist || dist > out.length) throw makeErr('KRC 解压失败（回溯距离无效）');
+          for (let i = 0; i < len; i++) out.push(out[out.length - dist]);
+        }
+      }
+    } else {
+      throw makeErr('KRC 解压失败（不支持的块类型）');
+    }
+  }
+  return out;
+}
+
+function decodeKrcBase64(b64) {
+  const raw = base64ToBytes(b64);
+  if (raw.length < 8) throw makeErr('KRC 数据无效');
+  if (!(raw[0] === 0x6b && raw[1] === 0x72 && raw[2] === 0x63 && raw[3] === 0x31)) {
+    throw makeErr('KRC 数据头无效');
+  }
+  const key = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105];
+  const enc = [];
+  for (let i = 4; i < raw.length; i++) enc.push(raw[i] ^ key[(i - 4) % 16]);
+  return utf8Decode(inflateZlib(enc));
+}
+
+function padNum(n, width) {
+  let s = String(Math.max(0, Math.floor(n)));
+  while (s.length < width) s = '0' + s;
+  return s;
+}
+function lrcTime(ms, millisDigits) {
+  const total = Math.max(0, Math.round(toNum(ms)));
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const rem = total % 1000;
+  const frac = millisDigits === 3 ? padNum(rem, 3) : padNum(Math.floor(rem / 10), 2);
+  return padNum(m, 2) + ':' + padNum(s, 2) + '.' + frac;
+}
+
+const CREDIT_RE = /^(作词|作曲|编曲|词|曲|制作人|监制|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|键盘|出品|发行|策划|统筹|音乐总监|人声|配唱|录音师|混音师|母带工程师|Lyricist|Composer|Arranger|Producer|Produced|Mixed|Mastered|Vocals?|OP|SP)([\s:：\/]|$)/i;
+function isCreditLine(plain) {
+  return CREDIT_RE.test(clean(plain));
+}
+
+function krcPlain(body) {
+  return clean(stripHtml(toStr(body).replace(/<[^>]*>/g, '')));
+}
+
+function buildYrcTokens(body, lineStart, lineDur, plain) {
+  if (lineDur <= 0) return null;
+  const re = /<(\d+),(\d+),\d+>([^<]*)/g;
+  const rawTokens = [];
+  let firstIdx = -1;
+  let m;
+  while ((m = re.exec(body)) !== null) {
+    if (firstIdx < 0) firstIdx = m.index;
+    const text = m[3];
+    if (!text) continue;
+    rawTokens.push({ off: toInt(m[1]), dur: toInt(m[2]), text: text });
+  }
+  if (!rawTokens.length) return null;
+  if (firstIdx > 0) {
+    const lead = body.slice(0, firstIdx);
+    if (lead.trim()) rawTokens.unshift({ off: 0, dur: 0, text: lead });
+  }
+  const joined = rawTokens.map(function (t) { return t.text; }).join('');
+  if (clean(joined) !== plain) return null;
+  const lineEnd = lineStart + lineDur;
+  const tokens = [];
+  let prev = lineStart;
+  for (let i = 0; i < rawTokens.length; i++) {
+    const rt = rawTokens[i];
+    const abs = lineStart + rt.off;
+    if (abs < lineStart || abs > lineEnd || abs < prev) return null;
+    prev = abs;
+    tokens.push({ start: abs, dur: Math.max(0, rt.dur), text: rt.text });
+  }
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const gap = tokens[i + 1].start - tokens[i].start;
+    if (gap < 0) return null;
+    if (tokens[i].dur > gap) tokens[i].dur = gap;
+  }
+  const last = tokens[tokens.length - 1];
+  last.dur = Math.max(0, lineEnd - last.start);
+  return tokens.map(function (t) {
+    return '(' + t.start + ',' + t.dur + ',0)' + t.text;
+  }).join('');
+}
+
+function parseKrc(text) {
+  const lines = toStr(text).replace(/\r/g, '').split('\n');
+  const timed = [];
+  let languageRaw = '';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/^\ufeff/, '').trim();
+    if (!line) continue;
+    if (line.indexOf('[language:') === 0 && line.charAt(line.length - 1) === ']') {
+      languageRaw = line.slice(10, -1);
+      continue;
+    }
+    const m = /^\[(\d+),(\d+)\](.*)$/.exec(line);
+    if (m) timed.push({ start: toInt(m[1]), dur: toInt(m[2]), body: m[3] });
+  }
+  if (!timed.length) throw makeErr('KRC 中未解析到歌词行');
+
+  let transLines = null;
+  let romaLines = null;
+  if (languageRaw) {
+    try {
+      const obj = JSON.parse(utf8Decode(base64ToBytes(languageRaw)));
+      const content = asList(obj.content);
+      for (let i = 0; i < content.length; i++) {
+        const c = asMap(content[i]);
+        const type = toInt(c.type, -1);
+        const lc = asList(c.lyricContent);
+        if (!lc.length) continue;
+        if (type === 1 && !transLines) transLines = lc;
+        else if (type === 0 && !romaLines) romaLines = lc;
+      }
+    } catch (_) {
+      transLines = null;
+      romaLines = null;
+    }
+  }
+  function lineText(entry) {
+    if (Array.isArray(entry)) return clean(entry.map(function (x) { return toStr(x); }).join(''));
+    return clean(toStr(entry));
+  }
+  const trans = transLines && transLines.length === timed.length ? transLines.map(lineText) : null;
+  const roma = romaLines && romaLines.length === timed.length ? romaLines.map(lineText) : null;
+
+  const lrcLines = [];
+  const transOut = [];
+  const romaOut = [];
+  const yrcLines = [];
+  const ytlrcLines = [];
+  const yromalrcLines = [];
+  for (let i = 0; i < timed.length; i++) {
+    const t = timed[i];
+    const plain = krcPlain(t.body);
+    if (!plain) continue;
+    const lrcStamp = lrcTime(t.start, 2);
+    lrcLines.push('[' + lrcStamp + ']' + plain);
+    const tr = trans ? trans[i] : '';
+    if (tr) {
+      transOut.push('[' + lrcStamp + ']' + tr);
+      ytlrcLines.push('[' + lrcTime(t.start, 3) + ']' + tr);
+    }
+    const rm = roma ? roma[i] : '';
+    if (rm) {
+      romaOut.push('[' + lrcStamp + ']' + rm);
+      yromalrcLines.push('[' + lrcTime(t.start, 3) + ']' + rm);
+    }
+    if (isCreditLine(plain)) {
+      yrcLines.push('[' + t.start + ',0](' + t.start + ',0,0)' + plain);
+    } else {
+      const tokens = buildYrcTokens(t.body, t.start, t.dur, plain);
+      if (tokens) {
+        yrcLines.push('[' + t.start + ',' + t.dur + ']' + tokens);
+      } else {
+        yrcLines.push('[' + t.start + ',' + t.dur + '](' + t.start + ',' + t.dur + ',0)' + plain);
+      }
+    }
+  }
+  return {
+    lrc: lrcLines.join('\n'),
+    translated: transOut.join('\n'),
+    romaji: romaOut.join('\n'),
+    yrc: yrcLines.join('\n'),
+    ytlrc: ytlrcLines.join('\n'),
+    yromalrc: yromalrcLines.join('\n'),
+  };
+}
+
+function emptyLyric(message) {
+  return { lrc: '', translated: '', romaji: '', yrc: '', ytlrc: '', yromalrc: '', message: message || '' };
+}
+
+async function downloadLyricCandidate(cand, fmt) {
+  const url = 'https://lyrics.kugou.com/download?' + encodeQuery({
+    ver: '1',
+    client: 'pc',
+    id: cand.id,
+    accesskey: cand.accesskey,
+    fmt: fmt,
+    charset: 'utf8',
+  });
+  const j = await getJson(url, '下载歌词', { headers: { 'Referer': 'https://www.kugou.com/' } });
+  const content = toStr(j.content);
+  if (!content) {
+    const msg = clean(toStr(j.error, toStr(j.msg, toStr(j.message))));
+    throw makeErr(msg || '歌词服务未返回内容');
+  }
+  return content;
+}
+
+async function fetchLyric(id, withRomaji) {
+  const e = getCache(id);
+  if (!e) return emptyLyric('未找到酷狗曲目缓存，请重新搜索该歌曲后再获取歌词');
+  const hash = firstHash(e.hash, e.hqHash, e.sqHash, e.superHash);
+  if (!hash) return emptyLyric('该曲目缺少歌词检索标识，无法获取歌词');
+  const searchUrl = 'https://lyrics.kugou.com/search?' + encodeQuery({
+    ver: '1',
+    man: 'yes',
+    client: 'pc',
+    keyword: '',
+    duration: toInt(e.durationMs),
+    hash: hash,
+  });
+  let sj;
+  try {
+    sj = await getJson(searchUrl, '搜索歌词', { headers: { 'Referer': 'https://www.kugou.com/' } });
+  } catch (err) {
+    return emptyLyric('获取歌词失败：' + cleanMsg(err));
+  }
+  const all = asList(sj.candidates).filter(function (c) {
+    const m = asMap(c);
+    return toInt(m.id) > 0 && toStr(m.accesskey);
+  }).map(function (c, idx) { return { raw: c, idx: idx }; });
+  if (!all.length) return emptyLyric('酷狗未找到该歌曲的歌词');
+
+  // 优先官方候选（krctype=1），其余按接口返回顺序
+  const ordered = all.filter(function (x) { return toInt(asMap(x.raw).krctype) === 1; })
+    .concat(all.filter(function (x) { return toInt(asMap(x.raw).krctype) !== 1; }));
+  const maxTry = Math.min(ordered.length, 3);
+  for (let i = 0; i < maxTry; i++) {
+    const c = ordered[i].raw;
+    try {
+      const b64 = await downloadLyricCandidate(c, 'krc');
+      const text = decodeKrcBase64(b64);
+      const parsed = parseKrc(text);
+      if (parsed.lrc) {
+        if (!withRomaji) parsed.romaji = '';
+        return Object.assign(parsed, { message: '' });
+      }
+    } catch (_) {
+      // 尝试下一个候选，最终降级 LRC
+    }
+  }
+  let lastErr = null;
+  for (let i = 0; i < Math.min(ordered.length, 2); i++) {
+    try {
+      const b64 = await downloadLyricCandidate(ordered[i].raw, 'lrc');
+      const lrc = utf8Decode(base64ToBytes(b64)).replace(/^\ufeff/, '');
+      if (lrc.trim()) {
+        return {
+          lrc: lrc,
+          translated: '',
+          romaji: '',
+          yrc: '',
+          ytlrc: '',
+          yromalrc: '',
+          message: '',
+        };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  return emptyLyric('酷狗歌词获取失败' + (lastErr ? '：' + cleanMsg(lastErr) : '（未找到可用的 LRC/KRC 歌词）'));
+}
+
+// ---------------- 模型映射 ----------------
+function dtoPlaylist(raw) {
+  const m = asMap(raw);
+  const id = toInt(m.specialid, toInt(m.specialId, toInt(m.id)));
+  return {
+    id: id,
+    name: clean(stripHtml(toStr(m.specialname, toStr(m.specialName, toStr(m.name, '未命名歌单'))))) || '未命名歌单',
+    coverUrl: fixImage(toStr(m.imgurl, toStr(m.imgUrl, toStr(m.coverUrl, toStr(m.img_9, toStr(m.album_img_9, '')))))),
+    trackCount: toInt(m.songcount, toInt(m.songCount, toInt(m.trackCount))),
+    creatorName: clean(stripHtml(toStr(m.nickname, toStr(m.nickName, toStr(m.username, toStr(m.creatorName, '酷狗音乐')))))) || '酷狗音乐',
+    subscribed: m.subscribed === true || toInt(m.subscribed) === 1,
+  };
+}
+function dtoArtist(raw) {
+  const m = asMap(raw);
+  const id = toInt(m.singerid, toInt(m.singerId, toInt(m.id)));
+  return {
+    id: id,
+    name: clean(stripHtml(toStr(m.singername, toStr(m.singerName, toStr(m.name, '未知歌手'))))) || '未知歌手',
+    avatarUrl: fixImage(toStr(m.imgurl, toStr(m.imgUrl, toStr(m.avatarUrl, toStr(m.avatar, ''))))),
+    briefDesc: clean(stripHtml(toStr(m.profile, toStr(m.intro, toStr(m.mix_intro, toStr(m.briefDesc, '')))))),
+    albumCount: toInt(m.albumcount, toInt(m.albumCount)),
+    mvCount: toInt(m.mvcount, toInt(m.mvCount)),
+  };
+}
+function dtoAlbum(raw) {
+  const m = asMap(raw);
+  return {
+    id: toInt(m.albumid, toInt(m.album_id, toInt(m.id))),
+    name: clean(stripHtml(toStr(m.albumname, toStr(m.album_name, toStr(m.name, '未知专辑'))))) || '未知专辑',
+    coverUrl: fixImage(toStr(m.imgurl, toStr(m.imgUrl, toStr(m.coverUrl, toStr(m.img, ''))))),
+    artistName: clean(stripHtml(toStr(m.singername, toStr(m.artist_name, toStr(m.artistName, toStr(m.singer_name, '')))))),
+    publishTimeMs: parseDateMs(m.publishtime !== undefined ? m.publishtime : (m.publish_date !== undefined ? m.publish_date : m.publishTime)),
+  };
+}
+
+// ---------------- 搜索 ----------------
+async function searchTracks(keyword, offset, limit) {
+  const q = clean(keyword);
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 30);
+  if (!q) return pageResult([], 0, off, lim);
+  const page = Math.floor(off / lim) + 1;
+  const rem = off % lim;
+  const url = 'https://songsearch.kugou.com/song_search_v2?' + encodeQuery({
+    keyword: q,
+    page: page,
+    pagesize: lim,
+    userid: '-1',
+    clientver: '',
+    platform: 'WebFilter',
+    tag: 'em',
+    filter: '2',
+    iscorrection: '1',
+    privilege_filter: '0',
+  });
+  const j = await getJson(url, '搜索歌曲', { headers: { 'Referer': 'https://www.kugou.com/' } });
+  const data = asMap(j.data);
+  const rawList = asList(data.lists);
+  let items = normalizeTrackList(rawList, '');
+  flushCache();
+  if (rem > 0) items = items.slice(rem, rem + lim);
+  else items = items.slice(0, lim);
+  const total = toInt(data.total, items.length);
+  return pageResult(items, total, off, lim);
+}
+
+async function searchArtists(keyword, offset, limit) {
+  const q = clean(keyword);
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 50);
+  if (!q) return pageResult([], 0, off, lim);
+  const url = 'https://mobiles.kugou.com/api/v3/search/singer?' + encodeQuery({
+    format: 'json',
+    keyword: q,
+    page: 1,
+    pagesize: 50,
+    showtype: 1,
+  });
+  const j = await getJson(url, '搜索歌手');
+  let raw = Array.isArray(j.data) ? j.data : asList(asMap(j.data).info);
+  const total = raw.length;
+  const sliced = raw.slice(off, off + lim);
+  const items = sliced.map(dtoArtist).filter(function (a) { return a.id > 0 && a.name; });
+  return pageResult(items, total, off, lim);
+}
+
+async function searchAlbums(keyword, offset, limit) {
+  const q = clean(keyword);
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 30);
+  if (!q) return pageResult([], 0, off, lim);
+  const page = Math.floor(off / lim) + 1;
+  const rem = off % lim;
+  const url = 'https://mobiles.kugou.com/api/v3/search/album?' + encodeQuery({
+    format: 'json',
+    keyword: q,
+    page: page,
+    pagesize: lim,
+    showtype: 1,
+  });
+  const j = await getJson(url, '搜索专辑');
+  const data = asMap(j.data);
+  let items = asList(data.info).map(dtoAlbum).filter(function (a) { return a.id > 0 && a.name; });
+  if (rem > 0) items = items.slice(rem, rem + lim);
+  else items = items.slice(0, lim);
+  return pageResult(items, toInt(data.total, items.length), off, lim);
+}
+
+// ---------------- 歌单 / 榜单 / 推荐 ----------------
+async function fetchSpecialInfo(id) {
+  const url = 'https://mobiles.kugou.com/api/v3/special/info?' + encodeQuery({ specialid: id, plat: 0, area_code: 1 });
+  const j = await getJson(url, '获取歌单信息');
+  if (toInt(j.status, 0) !== 1 || !j.data) {
+    throw makeErr('获取歌单信息失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : '（歌单不存在或已下架）'));
+  }
+  return asMap(j.data);
+}
+
+async function fetchSpecialSongsPage(id, page, pagesize) {
+  const url = 'https://mobiles.kugou.com/api/v3/special/song?' + encodeQuery({
+    specialid: id,
+    page: page,
+    pagesize: pagesize,
+    version: '9108',
+    plat: 0,
+    area_code: 1,
+  });
+  const j = await getJson(url, '获取歌单曲目');
+  if (toInt(j.status, 0) !== 1) {
+    throw makeErr('获取歌单曲目失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : ''));
+  }
+  const d = asMap(j.data);
+  return { raw: asList(d.info), total: toInt(d.total) };
+}
+
+function isChartId(id) {
+  return toInt(id) >= CHART_ID_BASE;
+}
+function rankIdFromPlaylistId(id) {
+  return toInt(id) - CHART_ID_BASE;
+}
+
+async function fetchRankListRaw() {
+  const url = 'https://mobiles.kugou.com/api/v3/rank/list?' + encodeQuery({
+    version: '9108',
+    plat: 0,
+    showtype: 2,
+    parentid: 0,
+    apiver: 6,
+    area_code: 1,
+  });
+  const j = await getJson(url, '获取榜单列表');
+  if (toInt(j.status, 0) !== 1) throw makeErr('获取榜单列表失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : ''));
+  return asList(asMap(j.data).info);
+}
+
+async function fetchRankSongsPage(rankid, page, pagesize) {
+  const url = 'https://mobiles.kugou.com/api/v3/rank/song?' + encodeQuery({
+    rankid: rankid,
+    page: page,
+    pagesize: pagesize,
+    version: '9108',
+    plat: 0,
+    area_code: 1,
+  });
+  const j = await getJson(url, '获取榜单曲目');
+  if (toInt(j.status, 0) !== 1) throw makeErr('获取榜单曲目失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : ''));
+  const d = asMap(j.data);
+  return { raw: asList(d.info), total: toInt(d.total) };
+}
+
+async function fetchChartInfo(rankid) {
+  const rawList = await fetchRankListRaw();
+  for (let i = 0; i < rawList.length; i++) {
+    const m = asMap(rawList[i]);
+    if (toInt(m.rankid, toInt(m.id)) === toInt(rankid)) return m;
+  }
+  return null;
+}
+
+function chartPlaylistDto(raw) {
+  const m = asMap(raw);
+  const rankid = toInt(m.rankid, toInt(m.id));
+  return {
+    info: {
+      id: CHART_ID_BASE + rankid,
+      name: clean(stripHtml(toStr(m.rankname, toStr(m.name, '酷狗榜单')))) || '酷狗榜单',
+      coverUrl: fixImage(toStr(m.imgurl, toStr(m.img_9, toStr(m.album_img_9, '')))),
+      trackCount: toInt(m.songcount, toInt(m.song_count)),
+      creatorName: '酷狗音乐',
+      subscribed: false,
+    },
+    updateFrequency: clean(stripHtml(toStr(m.update_frequency, toStr(m.updateFrequency, '')))),
+  };
+}
+
+async function chartsList() {
+  const raw = await fetchRankListRaw();
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const m = asMap(raw[i]);
+    const rankid = toInt(m.rankid, toInt(m.id));
+    if (rankid <= 0) continue;
+    const item = chartPlaylistDto(m);
+    out.push({ playlist: item.info, updateFrequency: item.updateFrequency });
+  }
+  return out;
+}
+
+async function fetchPlaylistWindowById(id, offset, limit) {
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 100);
+  const page = Math.floor(off / lim) + 1;
+  const rem = off % lim;
+  let raw;
+  let total;
+  if (isChartId(id)) {
+    const rankid = rankIdFromPlaylistId(id);
+    if (rankid <= 0) throw makeErr('无效的榜单 ID');
+    const r = await fetchRankSongsPage(rankid, page, lim);
+    raw = r.raw;
+    total = r.total;
+  } else {
+    if (toInt(id) <= 0) throw makeErr('无效的歌单 ID');
+    const r = await fetchSpecialSongsPage(id, page, lim);
+    raw = r.raw;
+    total = r.total;
+  }
+  let items = normalizeTrackList(raw, '');
+  flushCache();
+  if (rem > 0) items = items.slice(rem, rem + lim);
+  else items = items.slice(0, lim);
+  return pageResult(items, total, off, lim);
+}
+
+async function playlistDetail(id) {
+  const pid = toInt(id);
+  if (pid <= 0) throw makeErr('无效的歌单 ID');
+  if (isChartId(pid)) {
+    const rankid = rankIdFromPlaylistId(pid);
+    const chartRaw = await fetchChartInfo(rankid);
+    if (!chartRaw) throw makeErr('未找到该榜单（可能已下架）');
+    let info = chartPlaylistDto(chartRaw).info;
+    const rawTracks = [];
+    let total = 0;
+    for (let page = 1; page <= 5; page++) {
+      const r = await fetchRankSongsPage(rankid, page, 100);
+      total = r.total || total;
+      for (let i = 0; i < r.raw.length; i++) rawTracks.push(r.raw[i]);
+      if (!r.raw.length || rawTracks.length >= total || rawTracks.length >= 500) break;
+    }
+    const tracks = normalizeTrackList(rawTracks, '');
+    flushCache();
+    info.trackCount = total || tracks.length;
+    return { info: info, tracks: tracks };
+  }
+  const infoRaw = await fetchSpecialInfo(pid);
+  let info = dtoPlaylist(infoRaw);
+  const rawTracks = [];
+  let total = toInt(infoRaw.songcount, info.trackCount);
+  for (let page = 1; page <= 5; page++) {
+    const r = await fetchSpecialSongsPage(pid, page, 100);
+    if (r.total) total = r.total;
+    for (let i = 0; i < r.raw.length; i++) rawTracks.push(r.raw[i]);
+    if (!r.raw.length || rawTracks.length >= total || rawTracks.length >= 500) break;
+  }
+  const tracks = normalizeTrackList(rawTracks, info.coverUrl);
+  flushCache();
+  info.trackCount = Math.max(info.trackCount, total, tracks.length);
+  return { info: info, tracks: tracks };
+}
+
+async function fetchHotPlaylists(offset, limit) {
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 30);
+  const firstPage = Math.floor(off / 30) + 1;
+  const lastPage = Math.floor((off + lim - 1) / 30) + 1;
+  const all = [];
+  let total = 0;
+  for (let page = firstPage; page <= lastPage; page++) {
+    const url = 'https://m.kugou.com/plist/index?' + encodeQuery({ json: 'true', page: page });
+    const j = await getJson(url, '获取热门歌单');
+    const plist = asMap(j.plist);
+    const list = asMap(plist.list);
+    total = toInt(list.total, total);
+    const info = asList(list.info);
+    for (let i = 0; i < info.length; i++) all.push(info[i]);
+    if (info.length < 30) break;
+  }
+  const skip = off - (firstPage - 1) * 30;
+  const sliced = all.slice(skip, skip + lim);
+  const items = sliced.map(dtoPlaylist).filter(function (p) { return p.id > 0 && p.name; });
+  return { items: items, total: total || off + items.length };
+}
+
+async function hotPlaylists(offset, limit) {
+  const r = await fetchHotPlaylists(offset, limit);
+  return r.items;
+}
+
+async function fetchHomeData() {
+  const url = 'https://m.kugou.com/?' + encodeQuery({ json: 'true' });
+  const j = await getJson(url, '获取酷狗首页推荐');
+  return asMap(j);
+}
+
+async function recommendPlaylists() {
+  try {
+    const home = await fetchHomeData();
+    const special = asMap(home.special);
+    const list = asMap(special.list);
+    const raw = asList(list.info);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const m = asMap(raw[i]);
+      const p = dtoPlaylist({
+        specialid: m.specialid,
+        specialname: m.specialname,
+        imgurl: m.imgurl,
+        songcount: m.songcount,
+        username: m.username,
+        nickname: m.nickname,
+      });
+      if (p.id > 0 && p.name) out.push(p);
+    }
+    if (out.length) return out;
+  } catch (_) {
+    // 首页推荐不可用时降级为热门歌单，均为真实接口数据
+  }
+  const hot = await fetchHotPlaylists(0, 10);
+  return hot.items;
+}
+
+async function recommendDaily() {
+  const home = await fetchHomeData();
+  const raw = asList(home.data);
+  const items = normalizeTrackList(raw, '');
+  flushCache();
+  return items;
+}
+
+// ---------------- 艺人 / 专辑 ----------------
+async function fetchSingerInfo(singerid) {
+  const url = 'https://mobiles.kugou.com/api/v3/singer/info?' + encodeQuery({ singerid: singerid, plat: 0, area_code: 1 });
+  const j = await getJson(url, '获取歌手信息');
+  if (toInt(j.status, 0) !== 1 || !j.data) {
+    throw makeErr('获取歌手信息失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : '（歌手不存在）'));
+  }
+  return asMap(j.data);
+}
+
+async function fetchSingerSongsPage(singerid, page, pagesize) {
+  const url = 'https://mobiles.kugou.com/api/v3/singer/song?' + encodeQuery({
+    singerid: singerid,
+    page: page,
+    pagesize: pagesize,
+    version: '9108',
+    plat: 0,
+    area_code: 1,
+  });
+  const j = await getJson(url, '获取歌手歌曲');
+  if (toInt(j.status, 0) !== 1) throw makeErr('获取歌手歌曲失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : ''));
+  const d = asMap(j.data);
+  return { raw: asList(d.info), total: toInt(d.total) };
+}
+
+async function artistDetail(id) {
+  const sid = toInt(id);
+  if (sid <= 0) throw makeErr('无效的歌手 ID');
+  const infoRaw = await fetchSingerInfo(sid);
+  const artist = dtoArtist(infoRaw);
+  let hotSongs = [];
+  try {
+    const r = await fetchSingerSongsPage(sid, 1, 10);
+    hotSongs = normalizeTrackList(r.raw, '');
+    flushCache();
+  } catch (_) {
+    hotSongs = [];
+  }
+  return { artist: artist, hotSongs: hotSongs };
+}
+
+async function artistSongs(id, offset, limit) {
+  const sid = toInt(id);
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 100);
+  if (sid <= 0) return pageResult([], 0, off, lim);
+  const page = Math.floor(off / lim) + 1;
+  const rem = off % lim;
+  const r = await fetchSingerSongsPage(sid, page, lim);
+  let items = normalizeTrackList(r.raw, '');
+  flushCache();
+  if (rem > 0) items = items.slice(rem, rem + lim);
+  else items = items.slice(0, lim);
+  return pageResult(items, r.total || items.length, off, lim);
+}
+
+async function fetchAlbumInfo(albumid) {
+  const url = 'https://mobiles.kugou.com/api/v3/album/info?' + encodeQuery({ albumid: albumid, plat: 0, area_code: 1 });
+  const j = await getJson(url, '获取专辑信息');
+  if (toInt(j.status, 0) !== 1 || !j.data) {
+    throw makeErr('获取专辑信息失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : '（专辑不存在）'));
+  }
+  return asMap(j.data);
+}
+
+async function fetchAlbumSongsPage(albumid, page, pagesize) {
+  const url = 'https://mobiles.kugou.com/api/v3/album/song?' + encodeQuery({
+    albumid: albumid,
+    page: page,
+    pagesize: pagesize,
+    version: '9108',
+    plat: 0,
+    area_code: 1,
+  });
+  const j = await getJson(url, '获取专辑歌曲');
+  if (toInt(j.status, 0) !== 1) throw makeErr('获取专辑歌曲失败' + (toStr(j.error) ? '：' + clean(toStr(j.error)) : ''));
+  const d = asMap(j.data);
+  return { raw: asList(d.info), total: toInt(d.total) };
+}
+
+async function albumDetail(id) {
+  const aid = toInt(id);
+  if (aid <= 0) throw makeErr('无效的专辑 ID');
+  const infoRaw = await fetchAlbumInfo(aid);
+  const album = dtoAlbum(infoRaw);
+  const r = await fetchAlbumSongsPage(aid, 1, 100);
+  const tracks = normalizeTrackList(r.raw, album.coverUrl);
+  flushCache();
+  return { album: album, tracks: tracks };
+}
+
+// ---------------- 登录（Cookie） ----------------
+function parsePairText(s) {
+  const out = {};
+  const parts = toStr(s).split(/[&;]/);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim();
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+function parseCookieInput(raw) {
+  let text = clean(toStr(raw)).replace(/^cookie\s*:\s*/i, '').replace(/[\r\n]+/g, ' ');
+  text = text.trim();
+  if (!text) throw makeErr('请填写酷狗 Cookie');
+  if (text.indexOf('=') < 0) {
+    // 允许直接粘贴 KuGoo 字段的值（可能是整串 URL 编码）
+    if (safeDecode(text).indexOf('=') >= 0) text = 'KuGoo=' + text;
+    else throw makeErr('Cookie 格式无效：需要包含 userid/token 或 KuGoo=...');
+  }
+  const pairs = parsePairText(text);
+  let kugooRaw = toStr(pairs.KuGoo !== undefined ? pairs.KuGoo : pairs.kugoo);
+  // 直接粘贴 KuGoo 的值（a_id=...&KugooID=...）时补全 Cookie 名
+  if (!kugooRaw && (pairs.KugooID || pairs.KugooId || pairs.userid) && (pairs.t || pairs.token)) {
+    text = 'KuGoo=' + text;
+    kugooRaw = toStr(pairs.KuGoo !== undefined ? pairs.KuGoo : toStr(text.slice(6)));
+  }
+  let kugoo = {};
+  if (kugooRaw) {
+    let decoded = safeDecode(kugooRaw);
+    if (decoded.indexOf('=') < 0) {
+      const again = safeDecode(decoded);
+      if (again.indexOf('=') >= 0) decoded = again;
+    }
+    kugoo = parsePairText(decoded);
+  }
+  const userId = toInt(
+    kugoo.KugooID,
+    toInt(kugoo.userid, toInt(kugoo.KugooId, toInt(pairs.userid, toInt(pairs.KugooID, toInt(pairs.kugoo_id)))))
+  );
+  const token = clean(toStr(
+    kugoo.t,
+    toStr(kugoo.token, toStr(pairs.token, toStr(pairs.t, '')))
+  ));
+  if (!userId || !token) {
+    throw makeErr('Cookie 缺少有效的 userid 与 token（或 KuGoo 中的 KugooID 与 t），请从已登录的酷狗网页 Cookie 中完整复制');
+  }
+  const appid = toInt(kugoo.a_id, toInt(pairs.a_id, toInt(pairs.appid, 1014))) || 1014;
+  const ct = toInt(kugoo.ct, toInt(pairs.ct, Math.floor(Date.now() / 1000))) || Math.floor(Date.now() / 1000);
+  const nickname = clean(safeDecode(toStr(kugoo.NickName, toStr(kugoo.nickname, toStr(pairs.NickName, toStr(pairs.nickname, ''))))));
+  const avatar = fixImage(safeDecode(toStr(kugoo.Pic, toStr(kugoo.UserPic, toStr(kugoo.pic, toStr(pairs.Pic, toStr(pairs.avatar, '')))))));
+  return {
+    cookies: text,
+    userId: userId,
+    token: token,
+    appid: appid,
+    ct: ct,
+    nickname: nickname,
+    avatarUrl: avatar,
+  };
+}
+
+function parseAutologinPayload(bodyRaw) {
+  const body = toStr(bodyRaw).replace(/\\"/g, '"').replace(/\\\//g, '/');
+  const out = {};
+  const idx = body.indexOf('KuGoo=');
+  if (idx >= 0) {
+    let rest = body.slice(idx + 6).replace(/^["']/, '');
+    let end = rest.length;
+    const stops = ['"', "'", '<', '>', '\\', '\r', '\n', ';'];
+    for (let i = 0; i < stops.length; i++) {
+      const j = rest.indexOf(stops[i]);
+      if (j >= 0 && j < end) end = j;
+    }
+    let val = safeDecode(rest.slice(0, end)).trim();
+    if (val.indexOf('=') < 0) {
+      const again = safeDecode(val).trim();
+      if (again.indexOf('=') >= 0) val = again;
+    }
+    const pr = parsePairText(val);
+    for (const k in pr) {
+      if (pr[k] !== '' && pr[k] !== 'undefined' && pr[k] !== 'null') out[k] = pr[k];
+    }
+  }
+  const cbm = /kg_auth\s*\(\s*(\{[\s\S]*?\})\s*\)/.exec(body);
+  if (cbm) {
+    try {
+      const obj = JSON.parse(cbm[1]);
+      for (const k in obj) if (out[k] === undefined && obj[k] !== null && obj[k] !== undefined) out[k] = String(obj[k]);
+    } catch (_) {}
+  }
+  const keys = ['KugooID', 'NickName', 'Pic', 'UserPic', 'userid', 'nickname', 'avatar', 'pic', 'isVip', 'vip'];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (out[key] !== undefined) continue;
+    const re = new RegExp('(?:[?&;"\'\\s]|^)' + key + '=([^&;"\'\\s<>]+)');
+    const m = re.exec(body);
+    if (m) out[key] = safeDecode(m[1]);
+  }
+  return out;
+}
+
+async function validateAuth(candRaw) {
+  const cand = asMap(candRaw);
+  const userId = toInt(cand.userId);
+  const token = clean(toStr(cand.token));
+  if (!userId || !token) throw makeErr('登录凭证不完整，请重新登录', 'auth_invalid');
+  const appid = toInt(cand.appid, 1014) || 1014;
+  const ct = toInt(cand.ct, Math.floor(Date.now() / 1000)) || Math.floor(Date.now() / 1000);
+  const url = 'https://login-user.kugou.com/v1/autologin?' + encodeQuery({
+    a_id: appid,
+    userid: userId,
+    t: token,
+    ct: ct,
+    callback: 'kg_auth',
+    domain: 'kugou.com',
+    plat: 4,
+    dfid: '-',
+  });
+  let resp;
+  try {
+    resp = await rawRequest(url, {
+      noCookie: true,
+      userAgent: MUA,
+      headers: { 'Referer': 'https://www.kugou.com/' },
+    });
+  } catch (_) {
+    throw makeErr('酷狗登录校验网络失败，请稍后重试', 'auth_network');
+  }
+  const httpStatus = toInt(resp.status, 0);
+  if (httpStatus < 200 || httpStatus >= 300) {
+    throw makeErr('酷狗登录校验失败（HTTP ' + httpStatus + '）', 'auth_network');
+  }
+  const body = toStr(resp.body);
+  const em = /error_code\s*[=:]\s*"?(-?\d+)/.exec(body);
+  if (em && toInt(em[1]) !== 0) {
+    throw makeErr('Cookie 已失效或 token 无效（错误码 ' + em[1] + '），请重新登录', 'auth_invalid');
+  }
+  const info = parseAutologinPayload(body);
+  const hasSignal = !!(info.KugooID || info.NickName || info.userid || info.nickname) ||
+    body.indexOf('KuGoo') >= 0 || body.indexOf('document.cookie') >= 0 || /kg_auth\s*\(/.test(body);
+  if (!hasSignal) {
+    throw makeErr('Cookie 校验未通过，请确认填写了完整的酷狗登录 Cookie', 'auth_invalid');
+  }
+  const verifiedUserId = toInt(info.KugooID, toInt(info.userid, userId));
+  const verifiedToken = clean(toStr(info.t, token)) || token;
+  const verifiedCt = toInt(info.ct, ct) || ct;
+  const nickname = clean(safeDecode(toStr(info.NickName, toStr(info.nickname, toStr(cand.nickname, ''))))) || ('酷狗用户' + verifiedUserId);
+  const avatarUrl = fixImage(safeDecode(toStr(info.Pic, toStr(info.UserPic, toStr(info.pic, toStr(cand.avatarUrl, ''))))));
+  let vip = false;
+  if (toInt(info.isVip, 0) === 1 || toInt(info.vip, 0) === 1 || info.vip === true) vip = true;
+  return {
+    user: {
+      loggedIn: true,
+      userId: verifiedUserId,
+      nickname: nickname,
+      avatarUrl: avatarUrl,
+      vip: vip,
+    },
+    saved: {
+      cookies: toStr(cand.cookies),
+      userId: verifiedUserId,
+      token: verifiedToken,
+      appid: appid,
+      ct: verifiedCt,
+      nickname: nickname,
+      avatarUrl: avatarUrl,
+      vip: vip,
+    },
+  };
+}
+
+function loggedOut() {
+  return { loggedIn: false };
+}
+function clearAuth() {
+  delete state.auth;
+  saveState();
+}
+
+async function loginWithCookie(raw) {
+  const cand = parseCookieInput(raw);
+  const prev = state.auth ? Object.assign({}, state.auth) : null;
+  const res = await validateAuth(cand);
+  state.auth = res.saved;
+  saveState();
+  hostLog('Cookie 登录校验成功');
+  return res.user;
+}
+
+async function fetchAccount() {
+  if (!state.auth || !state.auth.cookies) return loggedOut();
+  let res;
+  try {
+    res = await validateAuth(state.auth);
+  } catch (e) {
+    if (e && e.code === 'auth_invalid') {
+      clearAuth();
+      return loggedOut();
+    }
+    throw e;
+  }
+  state.auth = Object.assign({}, state.auth, res.saved);
+  saveState();
+  return res.user;
+}
+
+async function logoutAccount() {
+  const a = state.auth && typeof state.auth === 'object' ? state.auth : null;
+  if (a) {
+    const appid = toInt(a.appid, 1014) || 1014;
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      const url = 'https://loginservice.kugou.com/v2/loginout/?' + encodeQuery({
+        a_id: appid,
+        ct: now,
+        domain: 'kugou.com',
+      });
+      await rawRequest(url, { noCookie: true, userAgent: MUA });
+    } catch (_) {
+      // 登出接口失败不阻塞本地清理
+    }
+  }
+  delete state.auth;
+  saveState();
+  hostLog('已退出登录并清理本地凭证');
+  return { ok: true };
+}
+
+// ---------------- 方法分发 ----------------
+async function dispatch(method, params) {
+  const m = toStr(method);
+  const p = asMap(params);
+  function s(k, def) {
+    return toStr(p[k], def === undefined ? '' : def);
+  }
+  function i(k, def) {
+    return toInt(p[k], def === undefined ? 0 : def);
+  }
+  function b(k, def) {
+    const v = p[k];
+    if (v === undefined || v === null) return !!def;
+    if (typeof v === 'number') return v !== 0;
+    if (typeof v === 'boolean') return v;
+    const t = toStr(v).toLowerCase();
+    return t === 'true' || t === '1' || t === 'yes';
+  }
+
+  switch (m) {
+    case 'handshake':
+      return { protocol: PROTOCOL_VERSION, plugin: 'kugou', version: PLUGIN_VERSION };
+    case 'shutdown':
+      flushCache();
+      return { ok: true };
+
+    // ---- 搜索 ----
+    case 'search.tracks':
+      return await searchTracks(s('keyword', s('q')), i('offset'), i('limit', 30));
+    case 'search.artists':
+      return await searchArtists(s('keyword', s('q')), i('offset'), i('limit', 30));
+    case 'search.albums':
+      return await searchAlbums(s('keyword', s('q')), i('offset'), i('limit', 30));
+    // 未支持的搜索分类返回空结构，不伪造数据
+    case 'search.users':
+    case 'search.playlists':
+    case 'search.podcastShows':
+      return pageResult([], 0, i('offset'), i('limit', 30));
+
+    // ---- 曲目 / 取流 / 歌词 ----
+    case 'track.detail': {
+      const ids = parseIdList(p.ids);
+      const out = [];
+      let lastErr = null;
+      for (let k = 0; k < ids.length; k++) {
+        const e = getCache(ids[k]);
+        if (!e) {
+          lastErr = makeErr('未找到酷狗曲目缓存（ID ' + ids[k] + '），请重新搜索该歌曲');
+          continue;
+        }
+        out.push(dtoFromCache(e));
+      }
+      if (!out.length && lastErr) throw lastErr;
+      return out;
+    }
+    case 'stream.resolve': {
+      const ids = parseIdList(p.ids);
+      if (!ids.length) throw makeErr('缺少曲目 ID，无法获取播放地址');
+      const br = i('br', 128000);
+      const result = {};
+      let okCount = 0;
+      let lastErr = null;
+      for (let k = 0; k < ids.length; k++) {
+        try {
+          result[String(ids[k])] = await resolveOneTrack(ids[k], br);
+          okCount++;
+        } catch (e) {
+          lastErr = e;
+          hostLog('stream.resolve 失败 id=' + ids[k] + '：' + cleanMsg(e));
+        }
+      }
+      flushCache();
+      if (!okCount) throw lastErr || makeErr('未获取到可用播放地址');
+      return result;
+    }
+    case 'lyric.get': {
+      const lid = i('id');
+      if (lid <= 0) return emptyLyric('无效的曲目 ID');
+      return await fetchLyric(lid, b('withRomaji', true));
+    }
+
+    // ---- 歌单 ----
+    case 'playlist.get': {
+      return await playlistDetail(i('id', i('pid')));
+    }
+    case 'playlist.tracks': {
+      if (Array.isArray(p.ids) || Array.isArray(p.add) || p.add !== undefined || p.ids !== undefined) {
+        throw makeErr('酷狗插件不支持修改歌单（只读，公开网页接口不提供写操作）');
+      }
+      const pid = toInt(p.pid !== undefined ? p.pid : p.id);
+      return await fetchPlaylistWindowById(pid, i('offset'), i('limit', 30));
+    }
+    case 'playlist.hot':
+      return await hotPlaylists(i('offset'), i('limit', 30));
+    case 'playlist.user':
+    case 'playlist.likedIds':
+      return [];
+    case 'playlist.create':
+    case 'playlist.subscribe':
+    case 'playlist.update':
+    case 'playlist.delete':
+    case 'playlist.reorder':
+      throw makeErr('酷狗插件不支持修改歌单（只读，公开网页接口不提供写操作）');
+    case 'like.set':
+      throw makeErr('酷狗插件不支持收藏歌曲（只读）');
+
+    // ---- 推荐 ----
+    case 'recommend.playlists':
+      return await recommendPlaylists();
+    case 'recommend.daily':
+      return await recommendDaily();
+
+    // ---- 榜单 ----
+    case 'charts.list':
+      return await chartsList();
+
+    // ---- 艺人 / 专辑 ----
+    case 'artist.detail':
+      return await artistDetail(i('id'));
+    case 'artist.songs':
+      return await artistSongs(i('id'), i('offset'), i('limit', 30));
+    case 'album.detail':
+      return await albumDetail(i('id'));
+
+    // ---- 登录 ----
+    case 'auth.state': {
+      if (!state.auth || !state.auth.cookies) return loggedOut();
+      return {
+        loggedIn: true,
+        userId: toInt(state.auth.userId),
+        nickname: clean(toStr(state.auth.nickname)),
+        avatarUrl: fixImage(toStr(state.auth.avatarUrl)),
+        vip: state.auth.vip === true,
+      };
+    }
+    case 'auth.account':
+      return await fetchAccount();
+    case 'auth.login.cookie':
+      return await loginWithCookie(s('cookie', s('raw', s('value'))));
+    case 'auth.logout':
+      return await logoutAccount();
+    case 'auth.qr.create':
+    case 'auth.qr.poll':
+      throw makeErr('酷狗插件暂不支持扫码登录，请使用 Cookie 登录');
+    case 'auth.login.phone':
+    case 'auth.login.sms':
+    case 'auth.sms.send':
+      throw makeErr('酷狗插件暂不支持手机号或验证码登录，请使用 Cookie 登录');
+    case 'mv.detail':
+      throw makeErr('该歌曲暂无可用 MV');
+  }
+
+  const e = new Error('method not found: ' + m);
+  e.code = -32601;
+  throw e;
+}
+
+module.exports = { dispatch };
