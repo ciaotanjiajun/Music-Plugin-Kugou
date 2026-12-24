@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.5
+ * @version 2026.12.24.6
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
- * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast
+ * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.5';
+const PLUGIN_VERSION = '2026.12.24.6';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -24,6 +24,13 @@ const CONCEPT_UA = 'Android16-1070-11621-130-0-multitrack_hash_completion';
 // 酷狗公开长音频/听书网关使用的标准 Android 客户端公共参数，非账号密钥
 const GATEWAY_SIGN_SALT = 'OIlwieks28dk2k092lksi2UIkp';
 const GATEWAY_UA = 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi';
+// 酷狗公开客户端账号资料 / 等级请求体使用的 RSA 公钥模数（来自公开客户端实现，非账号密钥）
+const KG_RSA_STD_MODULUS = 'C8006ED03842D2628209BD314984CA5ED6CFE06E30C95F9D4704D9C49791D7A935BA950ECB0BC8EBF5F5994F0BAC927A7EB151B3C1DE343303FA539C83136ECCFD7D7E511E2DBCE18EAA9F784C9B50D443E75865979E0A5E216E46C684066A8D6B998580BBAA22D73F5790286BB14742E83244E44DB6D707FFE162C5C7002D45';
+const KG_RSA_LITE_MODULUS = 'C40A2D0DA76511F3BB1CC2BBD3AFBD8BEA83B4D6B05B6C13EB8920C53F1AF7679B32BA0D0EDB843240EF1B836EFED3EE240734C14C1399FD6594D16AF22F52525D14D72E0155C6DCC8638D4F7BB94F3A0B1F4C29F991972F2A160A25EB0A9E724336BE7F69BBD319FFAB1C6DD8470B021DC434F3FABA89F4A2A01B33BDBDD08B';
+const KG_ACCOUNT_CLIENTVER = '20489';
+const KG_LITE_APPID = '3116';
+const KG_LITE_CLIENTVER = '10597';
+const KG_USER_RECENT_MAX = 30;
 const CHART_ID_BASE = 900000000;
 const STREAM_HEADERS = { 'User-Agent': UA, 'Referer': 'https://www.kugou.com/' };
 
@@ -737,7 +744,7 @@ function extractTrack(raw, fallbackCover) {
 
   const artists = makeArtists(m);
   const coverRaw = m.album_sizable_cover || m.album_img || m.imgUrl || m.Image || m.AlbumImage ||
-    trans.union_cover || m.sizable_cover || m.cover || albumInfo.imgurl || albumInfo.sizable_cover || albumInfo.cover || fallbackCover || '';
+    trans.union_cover || m.sizable_cover || m.cover || m.img || m.coverUrl || albumInfo.imgurl || albumInfo.sizable_cover || albumInfo.cover || fallbackCover || '';
   const coverUrl = fixImage(coverRaw);
 
   let durationMs = 0;
@@ -3303,6 +3310,310 @@ async function podcastRecentVoices(limit) {
   throw makeErr('酷狗暂未开放听书最近收听的公开接口，当前无法读取账号最近收听记录');
 }
 
+// ---------------- 账号资料 / 等级 / 最近在听 ----------------
+function kugouRsaRawHex(text, modulusHex) {
+  if (typeof BigInt !== 'function') throw makeErr('当前运行环境不支持账号资料加密');
+  const bytes = utf8EncodeBytes(text);
+  const k = modulusHex.length / 2;
+  if (bytes.length > k) throw makeErr('账号资料请求体过长');
+  const zero = BigInt(0);
+  const one = BigInt(1);
+  const eight = BigInt(8);
+  let value = zero;
+  for (let i = 0; i < bytes.length; i++) value = (value << eight) + BigInt(bytes[i]);
+  value = value << BigInt((k - bytes.length) * 8);
+  const modulus = BigInt('0x' + modulusHex);
+  const exponent = BigInt(65537);
+  let result = one;
+  let base = value % modulus;
+  let exp = exponent;
+  while (exp > zero) {
+    if ((exp & one) !== zero) result = (result * base) % modulus;
+    base = (base * base) % modulus;
+    exp = exp >> one;
+  }
+  let hex = result.toString(16).toUpperCase();
+  while (hex.length < k * 2) hex = '0' + hex;
+  return hex;
+}
+
+function currentAuthCreds() {
+  const a = isPlainObject(state.auth) ? state.auth : null;
+  if (!a) return null;
+  let userId = toInt(a.userId, 0);
+  let token = clean(toStr(a.token));
+  let nickname = clean(toStr(a.nickname));
+  let avatarUrl = fixImage(toStr(a.avatarUrl));
+  let appid = toInt(a.appid, 1014) || 1014;
+  let ct = toInt(a.ct, 0);
+  const cookies = clean(toStr(a.cookies));
+  if (cookies && (!userId || !token || !nickname || !avatarUrl)) {
+    try {
+      const c = parseCookieInput(cookies);
+      if (!userId) userId = toInt(c.userId, 0);
+      if (!token) token = clean(toStr(c.token));
+      if (!nickname) nickname = clean(toStr(c.nickname));
+      if (!avatarUrl) avatarUrl = fixImage(toStr(c.avatarUrl));
+      if (!appid || appid === 1014) appid = toInt(c.appid, appid) || appid;
+      if (!ct) ct = toInt(c.ct, 0);
+    } catch (_) {}
+  }
+  if (!userId || !token) return null;
+  return {
+    userId: userId,
+    token: token,
+    nickname: nickname,
+    avatarUrl: avatarUrl,
+    appid: appid,
+    ct: ct,
+  };
+}
+
+function emptyUserDetail() {
+  return {
+    userId: 0,
+    nickname: '',
+    avatarUrl: '',
+    signature: '',
+    follows: 0,
+    followeds: 0,
+    eventCount: 0,
+    listenSongs: 0,
+    birthdayMs: 0,
+    province: 0,
+    city: 0,
+    recentSongs: [],
+  };
+}
+
+function parseUserBirthdayMs(v) {
+  if (v === undefined || v === null) return 0;
+  if (typeof v === 'string' && !clean(v)) return 0;
+  const ms = parseDateMs(v);
+  if (!isFinite(ms) || ms < -2208988800000) return 0;
+  return Math.floor(ms);
+}
+
+async function fetchKugouProfile(creds) {
+  const now = Math.floor(Date.now() / 1000);
+  const p = kugouRsaRawHex(JSON.stringify({ token: creds.token, clienttime: now }), KG_RSA_STD_MODULUS);
+  const body = { visit_time: now, usertype: 1, p: p, userid: creds.userId };
+  const j = await longaudioRequest('POST', '/v3/get_my_info', {
+    plat: '1',
+    userid: creds.userId,
+    token: creds.token,
+    appid: '1005',
+    clientver: KG_ACCOUNT_CLIENTVER,
+    clienttime: now,
+  }, body, { 'x-router': 'usercenter.kugou.com' }, '获取酷狗账号资料');
+  return asMap(j.data);
+}
+
+function mapRecentSongs(rawRows, limit) {
+  const rows = asList(rawRows);
+  const lim = Math.min(KG_USER_RECENT_MAX, Math.max(1, toInt(limit, KG_USER_RECENT_MAX) || KG_USER_RECENT_MAX));
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < rows.length && out.length < lim; i++) {
+    const row = asMap(rows[i]);
+    const info = asMap(row.info);
+    const merged = Object.assign({}, row, info);
+    const ex = extractTrack(merged);
+    if (!ex) continue;
+    const key = String(ex.dto.id);
+    if (seen[key]) continue;
+    seen[key] = true;
+    const existed = getCache(ex.dto.id);
+    if (existed) {
+      if (!ex.dto.coverUrl && existed.coverUrl) ex.dto.coverUrl = existed.coverUrl;
+      if (!ex.dto.albumName && existed.albumName) ex.dto.albumName = existed.albumName;
+      const freshUnknown = ex.dto.artists.length === 1 && ex.dto.artists[0].name === '未知歌手';
+      if (freshUnknown && Array.isArray(existed.artists) && existed.artists.length) {
+        const oldArtists = existed.artists.map(function (a) {
+          return { id: toInt(a.id), name: toStr(a.name) };
+        }).filter(function (a) { return a.name; });
+        if (oldArtists.length) ex.dto.artists = oldArtists;
+      }
+    }
+    rememberEntry(ex.entry);
+    out.push(ex.dto);
+  }
+  return out;
+}
+
+async function fetchKugouRecentSongs(creds, limit) {
+  const now = Math.floor(Date.now() / 1000);
+  const j = await longaudioRequest('POST', '/playhistory/v1/get_songs', {
+    userid: creds.userId,
+    token: creds.token,
+    appid: '1005',
+    clientver: KG_ACCOUNT_CLIENTVER,
+    clienttime: now,
+  }, {
+    token: creds.token,
+    userid: creds.userId,
+    source_classify: 'app',
+    to_subdivide_sr: 1,
+  }, null, '获取酷狗最近播放');
+  const data = asMap(j.data);
+  let rows = asList(data.songs);
+  if (!rows.length) rows = asList(data.list);
+  if (!rows.length) return [];
+  const songs = mapRecentSongs(rows, limit);
+  flushCache();
+  return songs;
+}
+
+async function fetchKugouGrade(creds) {
+  const now = Math.floor(Date.now() / 1000);
+  const key = md5Hex(KG_LITE_APPID + CONCEPT_SIGN_SALT + KG_LITE_CLIENTVER + now);
+  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, userid: creds.userId }), KG_RSA_LITE_MODULUS);
+  const body = JSON.stringify({
+    mid: '-',
+    type: 1,
+    uuid: '-',
+    userid: creds.userId,
+    p: p,
+    appid: KG_LITE_APPID,
+    clientver: KG_LITE_CLIENTVER,
+    clienttime: now,
+    key: key,
+  });
+  const resp = await rawRequest('http://userinfo.user.kugou.com/v2/get_grade_info?dfid=-', {
+    method: 'POST',
+    noCookie: true,
+    userAgent: 'Android15-1070-' + KG_LITE_CLIENTVER + '-201-0-get_user_grade_info-wifi',
+    headers: {
+      'Accept': '*/*',
+      'Content-Type': 'text/plain; charset=ISO-8859-1',
+      'KG-THash': '1234abc',
+      'KG-Rec': '1',
+      'KG-RC': '1',
+    },
+    body: body,
+  });
+  const status = toInt(resp.status, 0);
+  if (status < 200 || status >= 300) throw makeErr('获取酷狗听歌等级失败（HTTP ' + status + '）');
+  const text = toStr(resp.body).replace(/^\ufeff/, '');
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch (_) {
+    throw makeErr('获取酷狗听歌等级返回异常（非 JSON 数据）');
+  }
+  if (toInt(j.status, 0) !== 1 || toInt(j.error_code, 0) !== 0) {
+    const code = toInt(j.error_code, 0) || toInt(j.errcode, 0);
+    throw makeErr('获取酷狗听歌等级返回异常' + (code ? '（错误码 ' + code + '）' : ''));
+  }
+  return asMap(j.data);
+}
+
+function buildUserDetail(info, creds, recentSongs) {
+  const d = asMap(info);
+  const fallbackUid = creds ? creds.userId : 0;
+  const userId = toInt(d.userid, toInt(d.user_id, fallbackUid));
+  const nickname = clean(stripHtml(toStr(d.nickname, ''))) ||
+    clean(stripHtml(toStr(d.username, ''))) ||
+    clean(stripHtml(toStr(d.name, ''))) ||
+    (creds ? clean(creds.nickname) : '') ||
+    (userId ? '酷狗用户' + userId : '');
+  const avatarUrl = fixImage(toStr(d.pic, '')) ||
+    fixImage(toStr(d.avatar, '')) ||
+    fixImage(toStr(d.user_pic, '')) ||
+    fixImage(toStr(d.head_img, '')) ||
+    (creds ? fixImage(creds.avatarUrl) : '');
+  const signature = clean(stripHtml(toStr(d.descri, ''))) ||
+    clean(stripHtml(toStr(d.intro, ''))) ||
+    clean(stripHtml(toStr(d.signature, ''))) ||
+    clean(stripHtml(toStr(d.usersign, '')));
+  const follows = toInt(d.follows, toInt(d.follow_count, 0));
+  const followeds = toInt(d.fans, toInt(d.fans_count, toInt(d.followers, 0)));
+  const eventCount = toInt(d.event_count, toInt(d.eventCount, toInt(d.event_num, 0)));
+  const listenSongs = toInt(d.listen_songs, toInt(d.listen_song_count, toInt(d.play_count, toInt(d.listen_count, 0))));
+  return {
+    userId: userId,
+    nickname: nickname,
+    avatarUrl: avatarUrl,
+    signature: signature,
+    follows: follows,
+    followeds: followeds,
+    eventCount: eventCount,
+    listenSongs: listenSongs,
+    birthdayMs: parseUserBirthdayMs(d.birthday),
+    province: toInt(d.province, toInt(d.province_id, 0)),
+    city: toInt(d.city, toInt(d.city_id, 0)),
+    recentSongs: asList(recentSongs),
+  };
+}
+
+async function userDetail(limit) {
+  const creds = currentAuthCreds();
+  if (!creds) {
+    hostLog('user.detail 未登录，返回空资料与最近在听');
+    return emptyUserDetail();
+  }
+  let info = {};
+  let profileOk = false;
+  try {
+    info = await fetchKugouProfile(creds);
+    profileOk = true;
+    const freshNick = clean(stripHtml(toStr(info.nickname, toStr(info.username, ''))));
+    const freshAvatar = fixImage(toStr(info.pic, toStr(info.avatar, toStr(info.user_pic, toStr(info.head_img, '')))));
+    let changed = false;
+    if (freshNick && freshNick !== state.auth.nickname) {
+      state.auth.nickname = freshNick;
+      changed = true;
+    }
+    if (freshAvatar && freshAvatar !== state.auth.avatarUrl) {
+      state.auth.avatarUrl = freshAvatar;
+      changed = true;
+    }
+    if (changed) saveState();
+  } catch (e) {
+    hostLog('user.detail 账号资料接口失败，使用登录缓存：' + cleanMsg(e));
+  }
+  let recentSongs = [];
+  try {
+    recentSongs = await fetchKugouRecentSongs(creds, limit);
+    if (!recentSongs.length) hostLog('user.detail 最近播放为空');
+  } catch (e) {
+    hostLog('user.detail 最近播放加载失败，返回空列表：' + cleanMsg(e));
+    recentSongs = [];
+  }
+  return buildUserDetail(profileOk ? info : {}, creds, recentSongs);
+}
+
+async function userLevel() {
+  const empty = { level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 };
+  const creds = currentAuthCreds();
+  if (!creds) {
+    hostLog('user.level 未登录，返回空等级');
+    return empty;
+  }
+  try {
+    const data = await fetchKugouGrade(creds);
+    const level = toInt(data.p_grade, toInt(data.grade, 0));
+    const basePoint = toNum(data.p_grade_point, 0);
+    const currentPoint = toNum(data.p_current_point, 0);
+    const nextPoint = toNum(data.p_next_grade_point, 0);
+    let progress = 0;
+    if (nextPoint > basePoint) {
+      progress = Math.max(0, Math.min(1, (currentPoint - basePoint) / (nextPoint - basePoint)));
+    } else if (toInt(data.p_next_grade, 0) > level && nextPoint > 0) {
+      progress = Math.max(0, Math.min(1, currentPoint / nextPoint));
+    }
+    return {
+      level: level,
+      progress: progress,
+      listenSongs: toInt(data.listen_songs, toInt(data.listen_song_count, toInt(data.play_count, 0))),
+      nextPlayCount: toInt(data.next_play_count, toInt(data.nextPlayCount, 0)),
+    };
+  } catch (e) {
+    hostLog('user.level 加载失败，返回空等级：' + cleanMsg(e));
+    return empty;
+  }
+}
+
 // ---------------- 方法分发 ----------------
 async function dispatch(method, params) {
   const m = toStr(method);
@@ -3454,6 +3765,12 @@ async function dispatch(method, params) {
       return await podcastSubscribed(i('limit', 30), i('offset'));
     case 'podcast.recentVoices':
       return await podcastRecentVoices(i('limit', 50));
+
+    // ---- 账号资料 / 等级 / 最近在听 ----
+    case 'user.detail':
+      return await userDetail(i('limit', KG_USER_RECENT_MAX));
+    case 'user.level':
+      return await userLevel();
 
     // ---- 评论（只读） ----
     case 'comments.get':

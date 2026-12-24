@@ -25,6 +25,7 @@
 - **评论只读**：`comments.get` 读取公开评论与分页 · 不声明 `comment` 能力 · 发布 / 删除返回只读错误。
 - **艺人 / 专辑**：歌手详情与歌曲分页 · 专辑详情与曲目。
 - **登录**：支持 KuGoo 值或整串 Cookie 登录 · 扫码登录 `auth.qr.create` / `auth.qr.poll` · `auth.cookie.help` 返回单字段引导 · `auth.cookie.export` 导出完整 Cookie · 登录后持久化 Cookie · 登出清理插件内 Cookie · 日志不打印凭证。
+- **账号资料 · 等级 · 最近在听**：声明 `user` 能力 · `user.detail` 返回账号资料与最近播放（20–30 首，按歌曲 ID 去重并保持最近顺序）· `user.level` 返回听歌等级与升级进度 · 资料接口失败时用登录缓存兜底，最近播放失败或无记录返回空列表并记录日志。
 - **状态保护**：保存前裁剪完整缓存与最小索引，状态体积控制在约 1.2 MB 内，避免宿主 2 MB 静默不保存。
 
 ## 支持能力
@@ -45,12 +46,13 @@
 | MV | ✅ | `mv.detail` · 返回公开视频地址与请求头 |
 | 评论 | ✅ 只读 | `comments.get` · 不声明 `comment` · 发布 / 删除返回只读错误 |
 | 账号 | ✅ Cookie / 扫码 | `auth.state` · `auth.account` · `auth.cookie.help` · `auth.cookie.export` · `auth.login.cookie` · `auth.qr.create` · `auth.qr.poll` · `auth.logout` |
+| 账号资料 · 等级 · 最近在听 | ✅ | `user.detail` · `user.level` · 能力 `user` · 返回真实资料、等级进度与最近播放；缺失字段返回真实 0 或空值 |
 | 收藏 · 用户歌单 | ❌ 未支持 | 未声明能力 · `like.set` 与歌单写操作返回只读错误 · `playlist.user` 返回空列表 · 页面不得当作已支持 |
-| 用户主页 · Wiki | ❌ 未实现 | 不写入 `@capabilities` |
+| 关注 / Wiki | ❌ 未实现 | 不提供关注 / 取关与 Wiki · 不写入 `@capabilities` |
 | 无损 / 高品质取流 | ❌ 未承诺 | 按优先级请求并降级，实际音质以接口返回为准 |
 
 - 当前源码：[`plugins/kugou/plugin.js`](plugins/kugou/plugin.js)。
-- `@capabilities`：`search, track, stream, lyric, playlist, recommend, recommend.daily, recommend.public, fm.public, chart, artist, album, mv, auth, auth.cookie, auth.qr, podcast`。
+- `@capabilities`：`search, track, stream, lyric, playlist, recommend, recommend.daily, recommend.public, fm.public, chart, artist, album, mv, auth, auth.cookie, auth.qr, podcast, user`。
 - 插件分正式版 | 测试版双通道，随宿主「设置 → 更新渠道」切换。
 
 ## 安装
@@ -64,7 +66,7 @@
 
 - 单文件 UTF-8 JavaScript · 头部 JSDoc 声明 `@id kugou`、`@name 酷狗音乐`、`@version`、`@author`、`@description 酷狗音乐在线源`、`@capabilities`、`@updateUrl`。
 - 导出 `module.exports = { dispatch(method, params) }`。
-- 已实现方法：`handshake` · `shutdown` · `search.tracks` / `search.artists` / `search.albums` / `search.podcastShows` · `track.detail` · `stream.resolve` · `lyric.get` · `playlist.get` / `playlist.tracks` / `playlist.hot` · `recommend.playlists` / `recommend.daily` / `recommend.fm` · `fm.trash` · `podcast.recommend` / `podcast.episodes` / `podcast.detail` / `podcast.subscribed` / `podcast.recentVoices` · `charts.list` · `artist.detail` / `artist.songs` · `album.detail` · `mv.detail` · `comments.get` · `auth.state` / `auth.account` / `auth.cookie.help` / `auth.cookie.export` / `auth.login.cookie` / `auth.qr.create` / `auth.qr.poll` / `auth.logout`。
+- 已实现方法：`handshake` · `shutdown` · `search.tracks` / `search.artists` / `search.albums` / `search.podcastShows` · `track.detail` · `stream.resolve` · `lyric.get` · `playlist.get` / `playlist.tracks` / `playlist.hot` · `recommend.playlists` / `recommend.daily` / `recommend.fm` · `fm.trash` · `podcast.recommend` / `podcast.episodes` / `podcast.detail` / `podcast.subscribed` / `podcast.recentVoices` · `charts.list` · `artist.detail` / `artist.songs` · `album.detail` · `mv.detail` · `comments.get` · `auth.state` / `auth.account` / `auth.cookie.help` / `auth.cookie.export` / `auth.login.cookie` / `auth.qr.create` / `auth.qr.poll` / `auth.logout` · `user.detail` / `user.level`。
 - 未实现的搜索分类返回 `{ items: [], total: 0, limit, offset, hasMore: false }`；歌单写操作、`like.set`、`comments.add` / `comments.delete` 返回可读只读错误。
 - **曲目索引**：`Track.id` 使用酷狗 `album_audio_id`；`state.tracks` 保存完整映射，`state.trackIndex` 保存最小检索映射 `id → "hash|durationMs"`。`stream.resolve` / `lyric.get` / `track.detail` / `comments.get` 在索引缺失时按歌曲 ID 自动反查并重建索引；重建失败时在错误或 `lyric.get` 的 `message` 中返回诊断原因。
 - **`stream.resolve`**：入参 `{ ids, br }`，返回 `{ "<id>": { url, headers } }`；按请求音质从高到低尝试，全部失败抛出可读错误，部分失败保留成功项。
@@ -76,16 +78,18 @@
 - **`comments.get`**：入参 `{ id, limit, offset }`，返回 `{ hot, items, total }`；只读。
 - **`mv.detail`**：入参 `{ id }`，返回 `SourceMv` 结构；`id` 来自搜索或榜单结果映射的 `mvId`。
 - **账号**：`auth.cookie.help` 返回 `{ mode: "single", fields: ["KuGoo"], summary, steps, placeholder }`；`auth.login.cookie` 接受 KuGoo 完整值或整串 Cookie，缺字段时明确提示缺少 `KugooID` 或 `t`；`auth.cookie.export` 已登录返回 `{ cookie }`，未登录报「当前未登录，无法导出 Cookie」；`auth.qr.create` 返回 `{ key, url }`，`auth.qr.poll` 返回状态与账号；Cookie 与扫码登录都经 `autologin` 校验后写入 `state.json`；`auth.logout` 清理插件内 Cookie / token。
+- **`user.detail`**：入参 `{ uid, limit }`，返回 `{ userId, nickname, avatarUrl, signature, follows, followeds, eventCount, listenSongs, birthdayMs, province, city, recentSongs }`；未登录返回全 0 / 空资料与空 `recentSongs`；已登录读取酷狗账号资料接口，失败时用 `state.auth` 或 Cookie 中缓存的昵称、头像、userId 兜底并记录日志；最近播放默认最多 30 首，映射为现有酷狗曲目 DTO，按歌曲 ID 去重并保持最近顺序，接口失败或无记录返回空数组并记录日志，不抛错。
+- **`user.level`**：入参 `{}`，返回 `{ level, progress, listenSongs, nextPlayCount }`；未登录或接口失败返回全 0；已登录读取真实等级与点数，`progress` 按当前等级点数区间计算并截断到 0–1；酷狗等级接口不提供听歌首数与下一级所需首数，`listenSongs` / `nextPlayCount` 返回真实 0。
 - 完整协议与宿主 API 见主程序仓库 [`docs/PLUGIN_PROTOCOL.md`](https://github.com/ciaotanjiajun/Music/blob/main/docs/PLUGIN_PROTOCOL.md)。
 
 ## 发布与 CI
 
 推送 `main` 触发 GitHub Actions「Publish KuGou plugin」自动发布，产物 `kugou.js` 与 `plugins/kugou/plugin.js` 完全一致，附 SHA-256。
 
-- 当前 `main` 版本：`2026.12.24.5`（测试版，Tag `kugou-v2026.12.24.5`，Pre-release，用于听书 / 播客能力验收）。
-- 正式渠道当前最新：`2026.12.24`（Tag `kugou-v2026.12.24`）；今天不再发布第二个正式版，下一正式版按实际日期在 `2026.12.25` 发布。
+- 当前 `main` 版本：`2026.12.24.6`（测试版，Tag `kugou-v2026.12.24.6`，Pre-release，用于账号资料 / 等级 / 最近在听能力验收）。
+- 正式渠道当前最新：`2026.12.24`（Tag `kugou-v2026.12.24`）；下一正式版按实际发布日期发布。
 - 版本日期取实际发布当天；同一天多个测试版只递增末尾序号，不写未来日期。
-- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装 `2026.12.24.5`。
+- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正测试版（当前 `2026.12.24.6`）。
 
 | 通道 | `@version` 格式 | Tag | Release 类型 |
 |---|---|---|---|
@@ -107,10 +111,11 @@
 7. **MV 范围**：仅搜索 / 榜单结果带 `mvId` 时可播放；受版权、地区或付费限制时返回可读错误。
 8. **榜单与歌单 ID**：歌单 ID 使用 `specialid`；榜单歌单 ID 使用 `900000000 + rankid`。
 9. **搜索范围**：搜索歌手返回接口当页有限候选；搜索专辑返回接口分页总数。
-10. **未实现范围**：用户主页 / 关注、Wiki、搜索用户 / 歌单、账号听书订阅与最近收听未实现且未声明对应细项能力；听书 / 播客推荐、搜索、分集与详情已实现并声明 `podcast`。
+10. **未实现范围**：关注 / 取关、Wiki、搜索用户 / 歌单、账号听书订阅与最近收听未实现且未声明对应细项能力；账号资料、等级、最近在听已实现并声明 `user`；听书 / 播客推荐、搜索、分集与详情已实现并声明 `podcast`。
 11. **听书接口兼容性**：听书推荐、搜索、节目详情与分集来自酷狗公开长音频网关；接口可能随官方调整变更，异常时返回可读错误，不伪造数据。VIP / 付费听书取流依赖现有登录态与 `getSongInfo.php` 返回，不绕过付费或 DRM 限制。
 12. **接口兼容性**：酷狗公开接口可能随官方调整变更，异常时返回可读错误，不伪造数据。
-13. **宿主适配**：宿主已支持 `auth.cookie.help` / `auth.cookie.export`、`recommend.daily`、`fm.public` 与播客页模型；旧宿主若未消费新方法，仍可直接粘贴 KuGoo 值或整串 Cookie 登录。
+13. **账号资料与等级字段**：`user.detail` 资料与最近播放依赖酷狗账号接口与当前登录 Cookie / token；接口失败或无记录时不抛错，资料使用登录缓存兜底，最近播放返回空数组并记录日志。`user.level` 使用酷狗等级接口按当前登录 userId 查询，平台不提供听歌首数与升级所需首数，因此 `listenSongs` / `nextPlayCount` 为 0；接口不可用时返回全 0 并记录日志。
+14. **宿主适配**：宿主已支持 `auth.cookie.help` / `auth.cookie.export`、`recommend.daily`、`fm.public`、`user` 能力与播客页模型；旧宿主若未消费新方法，仍可直接粘贴 KuGoo 值或整串 Cookie 登录。
 
 ## 免责声明
 
