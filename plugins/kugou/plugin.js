@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.4
+ * @version 2026.12.24.5
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
- * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr
+ * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.4';
+const PLUGIN_VERSION = '2026.12.24.5';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -21,6 +21,9 @@ const FM_DISLIKE_LIMIT = 120;
 const WEB_SIGN_SALT = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt';
 const CONCEPT_SIGN_SALT = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA';
 const CONCEPT_UA = 'Android16-1070-11621-130-0-multitrack_hash_completion';
+// 酷狗公开长音频/听书网关使用的标准 Android 客户端公共参数，非账号密钥
+const GATEWAY_SIGN_SALT = 'OIlwieks28dk2k092lksi2UIkp';
+const GATEWAY_UA = 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi';
 const CHART_ID_BASE = 900000000;
 const STREAM_HEADERS = { 'User-Agent': UA, 'Referer': 'https://www.kugou.com/' };
 
@@ -750,6 +753,12 @@ function extractTrack(raw, fallbackCover) {
     durationMs = v > 10000 ? v : v * 1000;
   } else if (m.timeLength !== undefined && m.timeLength !== null) {
     durationMs = toInt(m.timeLength) * 1000;
+  } else if (m.timelength !== undefined && m.timelength !== null) {
+    const v = toInt(m.timelength);
+    durationMs = v > 10000 ? v : v * 1000;
+  } else if (m.timelength_128 !== undefined && m.timelength_128 !== null) {
+    const v = toInt(m.timelength_128);
+    durationMs = v > 10000 ? v : v * 1000;
   } else if (m.timelen !== undefined && m.timelen !== null) {
     durationMs = toInt(m.timelen);
   } else if (info.duration_128 !== undefined) {
@@ -2751,6 +2760,549 @@ async function logoutAccount() {
   return { ok: true };
 }
 
+// ---------------- 酷狗听书 / 播客 ----------------
+const PODCAST_SHOW_MEMO_LIMIT = 160;
+const podcastShowMemo = {};
+
+function gatewayValueText(v) {
+  if (v && typeof v === 'object') return JSON.stringify(v);
+  return toStr(v);
+}
+function gatewaySignature(params, body) {
+  const keys = Object.keys(params).filter(function (k) { return k !== 'signature'; }).sort();
+  let joined = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    joined += k + '=' + gatewayValueText(params[k]);
+  }
+  return md5Hex(GATEWAY_SIGN_SALT + joined + toStr(body) + GATEWAY_SIGN_SALT);
+}
+
+async function longaudioRequest(method, path, params, bodyObj, extraHeaders, label) {
+  const base = 'https://gateway.kugou.com';
+  const fullUrl = path.indexOf('http://') === 0 || path.indexOf('https://') === 0 ? path : base + path;
+  const now = Math.floor(Date.now() / 1000);
+  const p = Object.assign({
+    dfid: '-',
+    mid: '-',
+    uuid: '-',
+    appid: '1005',
+    clientver: '20789',
+    clienttime: now,
+  }, asMap(params));
+  const body = bodyObj === undefined ? '' : (typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj));
+  p.signature = gatewaySignature(p, body);
+  const qs = [];
+  for (const k in p) {
+    if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
+    qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(gatewayValueText(p[k])));
+  }
+  const url = fullUrl + (fullUrl.indexOf('?') >= 0 ? '&' : '?') + qs.join('&');
+  const headers = {
+    'User-Agent': GATEWAY_UA,
+    'dfid': '-',
+    'clienttime': String(now),
+    'mid': '-',
+    'kg-rc': '1',
+    'kg-thash': '5d816a0',
+    'kg-rec': '1',
+    'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
+  };
+  const extra = asMap(extraHeaders);
+  for (const k in extra) {
+    if (extra[k] !== undefined && extra[k] !== null) headers[k] = String(extra[k]);
+  }
+  if (bodyObj !== undefined) headers['Content-Type'] = 'application/json';
+  const resp = await rawRequest(url, {
+    method: method || 'GET',
+    headers: headers,
+    body: bodyObj === undefined ? undefined : body,
+    userAgent: GATEWAY_UA,
+  });
+  const status = toInt(resp.status, 0);
+  const text = toStr(resp.body).replace(/^\ufeff/, '');
+  let j = null;
+  if (status >= 200 && status < 300) {
+    try {
+      j = JSON.parse(text);
+    } catch (_) {
+      throw makeErr((label || '听书接口') + '返回异常（非 JSON 数据）');
+    }
+  }
+  const errText = j ? clean(toStr(j.errmsg, toStr(j.error_msg, toStr(j.error, toStr(j.msg, ''))))) : '';
+  if (status < 200 || status >= 300) {
+    throw makeErr((label || '听书接口') + '请求失败（HTTP ' + status + '）' + (errText ? '：' + errText : ''));
+  }
+  const st = j && j.status !== undefined && j.status !== null ? toInt(j.status, 0) : 1;
+  const errcode = toInt(j && j.errcode, 0);
+  const errorCode = toInt(j && j.error_code, 0);
+  if (st !== 1 || errcode !== 0 || errorCode !== 0) {
+    throw makeErr((label || '听书接口') + '返回异常' + (errText ? '：' + errText : (errorCode || errcode ? '（错误码 ' + (errorCode || errcode) + '）' : '')));
+  }
+  return asMap(j);
+}
+
+function podcastAuthorName(raw, fallback) {
+  const m = asMap(raw);
+  const authors = asList(m.authors);
+  const names = [];
+  for (let i = 0; i < authors.length; i++) {
+    const a = asMap(authors[i]);
+    const base = asMap(a.base);
+    const n = clean(stripHtml(toStr(a.author_name, toStr(a.authorName, toStr(a.name, toStr(base.author_name, toStr(base.name, '')))))));
+    if (n && names.indexOf(n) < 0) names.push(n);
+  }
+  if (names.length) return names.join('、');
+  return clean(stripHtml(toStr(m.author_name, toStr(m.authorName, toStr(m.SingerName, toStr(fallback, ''))))));
+}
+
+function podcastCoverOf(raw, fallback) {
+  const m = asMap(raw);
+  const trans = asMap(m.trans_param);
+  let u = toStr(
+    m.sizable_cover,
+    toStr(m.sizable_cover_h5, toStr(m.album_sizable_cover, toStr(m.coverUrl, toStr(m.Image, toStr(trans.union_cover, toStr(m.cover, fallback || ''))))))
+  );
+  u = clean(stripHtml(u));
+  if (!u) return '';
+  if (u.indexOf('/') < 0 && u.indexOf('.') > 0) u = 'https://imge.kugou.com/stdmusic/400/' + u;
+  return fixImage(u);
+}
+
+function rememberPodcastShow(show) {
+  if (!show || !toInt(show.id)) return null;
+  const sid = toInt(show.id);
+  const key = String(sid);
+  const old = asMap(podcastShowMemo[key]);
+  const next = Object.assign({}, old);
+  const fields = ['name', 'coverUrl', 'description', 'author', 'authorName'];
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i];
+    if (show[f]) next[f] = show[f];
+  }
+  if (toInt(show.audioTotal, 0) > 0) next.audioTotal = toInt(show.audioTotal);
+  if (show.isPaid === true) next.isPaid = true;
+  next.id = sid;
+  next.showId = sid;
+  next.showName = toStr(next.name);
+  next.sourceId = 'kugou';
+  if (!next.authorName && next.author) next.authorName = next.author;
+  if (!next.author && next.authorName) next.author = next.authorName;
+  if (!toInt(next.durationMs, 0)) next.durationMs = 0;
+  podcastShowMemo[key] = next;
+  const keys = Object.keys(podcastShowMemo);
+  if (keys.length > PODCAST_SHOW_MEMO_LIMIT) {
+    for (let i = 0; i < keys.length - PODCAST_SHOW_MEMO_LIMIT; i++) delete podcastShowMemo[keys[i]];
+  }
+  return next;
+}
+
+function toPodcastShow(raw, fallbackRaw) {
+  const m = asMap(raw);
+  const fb = asMap(fallbackRaw);
+  const sid = toInt(m.album_id, toInt(m.AlbumID, toInt(m.id, toInt(fb.album_id, toInt(fb.AlbumID, 0)))));
+  if (sid <= 0) return null;
+  const old = asMap(podcastShowMemo[String(sid)]);
+  const name = clean(stripHtml(toStr(
+    m.album_name,
+    toStr(m.AlbumName, toStr(m.name, toStr(fb.AlbumName, toStr(fb.album_name, old.name || '')))))
+  )) || clean(toStr(old.name));
+  if (!name) return null;
+  const cover = podcastCoverOf(m, '') || podcastCoverOf(fb, '') || fixImage(toStr(old.coverUrl));
+  const descRaw = toStr(m.mix_intro, toStr(m.intro, toStr(m.description, toStr(fb.intro, toStr(fb.mix_intro, fb.description || old.description || '')))));
+  const desc = clean(stripHtml(descRaw)).slice(0, 300);
+  const author = podcastAuthorName(m, podcastAuthorName(fb, old.author || old.authorName || ''));
+  const audioTotal = toInt(m.audio_total, toInt(m.audioTotal, toInt(fb.audio_total, toInt(fb.audioTotal, old.audioTotal || 0))));
+  const show = {
+    id: sid,
+    name: name,
+    coverUrl: cover,
+    description: desc,
+    showId: sid,
+    showName: name,
+    author: author,
+    authorName: author,
+    durationMs: 0,
+    audioTotal: audioTotal,
+    sourceId: 'kugou',
+  };
+  if (toInt(m.is_pay, toInt(fb.is_pay, 0)) === 1 || old.isPaid === true) show.isPaid = true;
+  return rememberPodcastShow(show);
+}
+
+function podcastChapterIsFree(ch) {
+  const m = asMap(ch);
+  const fp = toInt(m.fail_process, 0);
+  const fp128 = m.fail_process_128 !== undefined && m.fail_process_128 !== null ? toInt(m.fail_process_128, fp) : fp;
+  const status = toInt(m.status_128, toInt(m.status, 1));
+  if (fp !== 0 || fp128 !== 0 || status === 0) return false;
+  return true;
+}
+
+function pickPodcastChapter(list) {
+  const arr = asList(list);
+  let fallback = null;
+  for (let i = 0; i < arr.length; i++) {
+    const ch = asMap(arr[i]);
+    if (!podcastChapterIsFree(ch)) continue;
+    if (!fallback) fallback = ch;
+    const payType = toInt(ch.pay_type, 0);
+    const privilege = toInt(ch.privilege, 0);
+    if (payType === 0 && privilege < 8) return ch;
+  }
+  return fallback;
+}
+
+function podcastChapterToEpisode(ch, showId, showName, fallbackCover, fallbackAuthor) {
+  const raw = asMap(ch);
+  if (!Object.keys(raw).length) return null;
+  const sid = toInt(showId);
+  const src = Object.assign({}, raw);
+  if (!src.album_id) src.album_id = sid;
+  if (!src.album_name && showName) src.album_name = showName;
+  if (!src.author_name && fallbackAuthor) src.author_name = fallbackAuthor;
+  if (fallbackCover && !src.album_sizable_cover) src.album_sizable_cover = fallbackCover;
+  if ((src.durationMs === undefined || src.durationMs === null) && src.timelength !== undefined && src.timelength !== null) {
+    src.durationMs = toInt(src.timelength, 0);
+  }
+  const ex = extractTrack(src, fallbackCover);
+  if (!ex || !ex.dto || !ex.entry) return null;
+  const dto = ex.dto;
+  const entry = ex.entry;
+  if (sid > 0) {
+    dto.albumId = sid;
+    entry.albumId = sid;
+  }
+  if (showName) {
+    dto.albumName = showName;
+    entry.albumName = showName;
+  }
+  if (fallbackCover && !dto.coverUrl) dto.coverUrl = fixImage(fallbackCover);
+  if (fallbackCover && !entry.coverUrl) entry.coverUrl = fixImage(fallbackCover);
+  const author = clean(stripHtml(toStr(raw.author_name, fallbackAuthor || (dto.artists && dto.artists[0] ? dto.artists[0].name : ''))));
+  if ((!dto.artists || !dto.artists.length || dto.artists[0].name === '未知歌手') && author) {
+    dto.artists = [{ id: sid > 0 ? sid : 0, name: author }];
+    entry.artists = dto.artists;
+  }
+  entry.artistName = (dto.artists || []).map(function (a) { return toStr(a.name); }).filter(function (n) { return !!n; }).join(' / ') || author;
+  rememberEntry(entry);
+  const cover = fixImage(toStr(dto.coverUrl, fallbackCover || ''));
+  return {
+    showId: sid,
+    showName: showName || '',
+    episodeId: toInt(dto.id),
+    coverUrl: cover,
+    durationMs: toInt(dto.durationMs),
+    author: author,
+    authorName: author,
+    sourceId: 'kugou',
+    albumId: sid,
+    albumName: showName || '',
+    song: dto,
+  };
+}
+
+async function fetchPodcastAlbumDetails(ids, label) {
+  const unique = [];
+  const arr = asList(ids);
+  for (let i = 0; i < arr.length; i++) {
+    const id = toInt(arr[i]);
+    if (id > 0 && unique.indexOf(id) < 0) unique.push(id);
+  }
+  if (!unique.length) return [];
+  const data = [];
+  for (let i = 0; i < unique.length && i < 50; i++) data.push({ album_id: String(unique[i]) });
+  const j = await longaudioRequest('POST', '/openapi/v2/broadcast', {}, {
+    data: data,
+    show_album_tag: 1,
+    fields: 'album_name,album_id,category,authors,sizable_cover,intro,author_name,trans_param,album_tag,mix_intro,full_intro,is_publish',
+  }, { 'KG-TID': '78' }, label || '听书节目详情');
+  return asList(j.data);
+}
+
+async function fetchPodcastAlbumAudios(albumId, page, pageSize) {
+  const j = await longaudioRequest('POST', '/longaudio/v2/album_audios', {}, {
+    album_id: String(toInt(albumId)),
+    area_code: 1,
+    tagid: 0,
+    page: Math.max(1, toInt(page, 1)),
+    pagesize: Math.max(1, toInt(pageSize, 30)),
+  }, { 'x-router': 'openapi.kugou.com', 'KG-TID': '78' }, '听书章节列表');
+  return {
+    total: toInt(j.total, 0),
+    list: asList(j.data),
+  };
+}
+
+async function fetchPodcastAudiosRange(albumId, start, end, pageSize) {
+  const ps = Math.max(1, Math.min(50, toInt(pageSize, 30)));
+  const from = Math.max(0, toInt(start));
+  const to = Math.max(from, toInt(end));
+  const firstPage = Math.floor(from / ps) + 1;
+  const lastPage = Math.floor(to / ps) + 1;
+  let collected = [];
+  for (let p = firstPage; p <= lastPage; p++) {
+    const r = await fetchPodcastAlbumAudios(albumId, p, ps);
+    collected = collected.concat(r.list);
+    if (!r.list.length || r.list.length < ps) break;
+  }
+  const offsetInFirstPage = from - (firstPage - 1) * ps;
+  return collected.slice(offsetInFirstPage, offsetInFirstPage + (to - from + 1));
+}
+
+async function fetchPodcastRecommendAlbums(limit) {
+  const lim = clampLimit(limit, 30);
+  let lastErr = '';
+  try {
+    const j = await longaudioRequest('POST', '/longaudio/v1/home_new/daily_recommend', {
+      module_id: 1,
+      size: Math.max(lim, 10),
+      page: 1,
+    }, undefined, null, '听书每日推荐');
+    const albums = asList(asMap(j.data).albums);
+    if (albums.length) return albums;
+  } catch (err) {
+    lastErr = cleanMsg(err);
+  }
+  try {
+    const j = await longaudioRequest('GET', '/longaudio/v1/album/list', {
+      api_ver: 2,
+      gender: 0,
+      sort: 1,
+      tag_id: 906,
+      free: 1,
+      status: 0,
+      page: 1,
+      page_size: Math.max(lim, 10),
+    }, undefined, null, '听书推荐列表');
+    const list = asList(asMap(j.data).data_list);
+    if (list.length) return list;
+  } catch (err) {
+    lastErr = cleanMsg(err);
+  }
+  if (lastErr) throw makeErr('听书推荐获取失败：' + lastErr);
+  return [];
+}
+
+async function searchPodcastShows(keyword, offset, limit) {
+  const q = clean(keyword);
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 30);
+  if (!q) return pageResult([], 0, off, lim);
+  const searchMap = {};
+  const uniqueIds = [];
+  const pageSize = 30;
+  let page = 1;
+  let totalRaw = 0;
+  let hasMoreResults = false;
+  let lastErr = '';
+  while (page <= 5 && uniqueIds.length < off + lim) {
+    let j = null;
+    try {
+      j = await longaudioRequest('GET', '/complexsearch/v4/search/song', {
+        area_code: 1,
+        albumhide: 1,
+        com_user_type: 0,
+        privilegefilter: 0,
+        dopicfull: 1,
+        filter: 12,
+        platform: 'AndroidFilter',
+        tag: 'em',
+        recver: 2,
+        iscorrection: 1,
+        search_ability: 223,
+        sec_aggre: 1,
+        sec_aggre_bitmap: 0,
+        mode_ability: 1,
+        nocollect: 1,
+        user_type: 0,
+        userid: '0',
+        keyword: q,
+        page: page,
+        pagesize: pageSize,
+        clientver: '20789',
+      }, undefined, null, '听书搜索');
+    } catch (err) {
+      lastErr = cleanMsg(err);
+      break;
+    }
+    const data = asMap(j.data);
+    const lists = asList(data.lists);
+    totalRaw = toInt(data.total, totalRaw);
+    for (let i = 0; i < lists.length; i++) {
+      const item = asMap(lists[i]);
+      const aid = toInt(item.AlbumID, toInt(item.album_id, 0));
+      if (aid <= 0) continue;
+      const key = String(aid);
+      if (!searchMap[key]) {
+        searchMap[key] = item;
+        uniqueIds.push(aid);
+      }
+    }
+    hasMoreResults = lists.length > 0 && page * pageSize < totalRaw;
+    if (!lists.length) {
+      hasMoreResults = false;
+      break;
+    }
+    if (uniqueIds.length >= off + lim) break;
+    if (!hasMoreResults) break;
+    page++;
+  }
+  if (!uniqueIds.length) {
+    if (lastErr) throw makeErr('听书搜索失败：' + lastErr);
+    return pageResult([], 0, off, lim);
+  }
+  const selectedIds = uniqueIds.slice(off, off + lim);
+  if (!selectedIds.length) {
+    return { items: [], total: off + (hasMoreResults ? 1 : 0), limit: lim, offset: off, hasMore: hasMoreResults };
+  }
+  let details = [];
+  try {
+    details = await fetchPodcastAlbumDetails(selectedIds, '听书节目详情');
+  } catch (err) {
+    hostLog('听书搜索补充节目详情失败：' + cleanMsg(err));
+  }
+  const detailMap = {};
+  for (let i = 0; i < details.length; i++) {
+    const d = asMap(details[i]);
+    const id = toInt(d.album_id, 0);
+    if (id > 0) detailMap[String(id)] = d;
+  }
+  const items = [];
+  for (let i = 0; i < selectedIds.length; i++) {
+    const id = selectedIds[i];
+    const fb = searchMap[String(id)];
+    const show = toPodcastShow(detailMap[String(id)] || fb, fb);
+    if (show && show.id > 0 && show.name) items.push(show);
+  }
+  const more = hasMoreResults || uniqueIds.length > off + selectedIds.length;
+  return {
+    items: items,
+    total: off + items.length + (more ? 1 : 0),
+    limit: lim,
+    offset: off,
+    hasMore: more,
+  };
+}
+
+async function recommendPodcasts(limit) {
+  const lim = clampLimit(limit, 20);
+  const albums = await fetchPodcastRecommendAlbums(lim);
+  if (!albums.length) return [];
+  const episodes = [];
+  const seenShows = {};
+  const seenEpisodes = {};
+  let lastErr = '';
+  let attempts = 0;
+  for (let i = 0; i < albums.length && episodes.length < lim && attempts < 8; i++) {
+    const album = asMap(albums[i]);
+    const sid = toInt(album.album_id, 0);
+    if (sid <= 0 || seenShows[String(sid)]) continue;
+    seenShows[String(sid)] = true;
+    attempts++;
+    const show = toPodcastShow(album, null);
+    if (!show) continue;
+    try {
+      const r = await fetchPodcastAlbumAudios(sid, 1, 3);
+      const ch = pickPodcastChapter(r.list);
+      if (!ch) continue;
+      const ep = podcastChapterToEpisode(ch, sid, show.name, show.coverUrl, show.author);
+      if (ep && !seenEpisodes[String(ep.song.id)]) {
+        seenEpisodes[String(ep.song.id)] = true;
+        episodes.push(ep);
+      }
+    } catch (err) {
+      lastErr = cleanMsg(err);
+    }
+  }
+  flushCache();
+  if (!episodes.length && lastErr) throw makeErr('听书推荐暂无可用内容：' + lastErr);
+  return episodes.slice(0, lim);
+}
+
+async function podcastEpisodes(showId, showName, offset, limit, asc) {
+  const sid = toInt(showId);
+  if (sid <= 0) throw makeErr('缺少听书节目 ID，无法拉取分集');
+  const lim = clampLimit(limit, 50);
+  const off = Math.max(0, toInt(offset));
+  const wantAsc = asc !== false;
+  const memo = asMap(podcastShowMemo[String(sid)]);
+  let name = clean(stripHtml(showName)) || clean(toStr(memo.name));
+  let cover = fixImage(toStr(memo.coverUrl));
+  let author = clean(toStr(memo.author, toStr(memo.authorName)));
+  if (!name || !cover || !author) {
+    try {
+      const details = await fetchPodcastAlbumDetails([sid], '听书节目详情');
+      const show = toPodcastShow(details[0], null);
+      if (show) {
+        name = name || show.name;
+        cover = cover || show.coverUrl;
+        author = author || show.author;
+      }
+    } catch (err) {
+      hostLog('听书分集补充节目信息失败 id=' + sid + '：' + cleanMsg(err));
+    }
+  }
+  const first = await fetchPodcastAlbumAudios(sid, 1, lim);
+  const total = toInt(first.total, 0);
+  let rawItems = [];
+  if (wantAsc) {
+    if (total > 0 && off >= total) return [];
+    if (off === 0) {
+      rawItems = first.list.slice(0, lim);
+    } else {
+      const end = total > 0 ? Math.min(total - 1, off + lim - 1) : off + lim - 1;
+      rawItems = await fetchPodcastAudiosRange(sid, off, end, lim);
+    }
+  } else {
+    if (total > 0 && off >= total) return [];
+    if (total <= 0) {
+      if (off > 0) return [];
+      rawItems = first.list.slice(0, lim).reverse();
+    } else {
+      const start = Math.max(0, total - off - lim);
+      const end = total - off - 1;
+      let ascItems = await fetchPodcastAudiosRange(sid, start, end, lim);
+      ascItems.reverse();
+      rawItems = ascItems;
+    }
+  }
+  const episodes = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const ch = asMap(rawItems[i]);
+    if (!name) name = clean(stripHtml(toStr(ch.album_name)));
+    const ep = podcastChapterToEpisode(ch, sid, name || clean(stripHtml(toStr(ch.album_name))) || ('听书 ' + sid), cover, author);
+    if (ep) episodes.push(ep);
+  }
+  flushCache();
+  return episodes;
+}
+
+async function podcastDetail(showId) {
+  const sid = toInt(showId);
+  if (sid <= 0) throw makeErr('缺少听书节目 ID');
+  const details = await fetchPodcastAlbumDetails([sid], '听书节目详情');
+  const show = details.length ? toPodcastShow(details[0], null) : null;
+  if (show) return show;
+  const memo = asMap(podcastShowMemo[String(sid)]);
+  if (toInt(memo.id, 0) > 0) return memo;
+  throw makeErr('未找到该听书节目，ID ' + sid);
+}
+
+async function podcastSubscribed(limit, offset) {
+  if (!state.auth || !state.auth.cookies) {
+    throw makeErr('请先登录酷狗账号后查看听书订阅');
+  }
+  throw makeErr('酷狗暂未开放听书订阅列表的公开接口，当前无法读取账号订阅的播客与听书');
+}
+
+async function podcastRecentVoices(limit) {
+  if (!state.auth || !state.auth.cookies) {
+    throw makeErr('请先登录酷狗账号后查看听书最近收听');
+  }
+  throw makeErr('酷狗暂未开放听书最近收听的公开接口，当前无法读取账号最近收听记录');
+}
+
 // ---------------- 方法分发 ----------------
 async function dispatch(method, params) {
   const m = toStr(method);
@@ -2784,10 +3336,11 @@ async function dispatch(method, params) {
       return await searchArtists(s('keyword', s('q')), i('offset'), i('limit', 30));
     case 'search.albums':
       return await searchAlbums(s('keyword', s('q')), i('offset'), i('limit', 30));
+    case 'search.podcastShows':
+      return await searchPodcastShows(s('q', s('keyword')), i('offset'), i('limit', 30));
     // 未支持的搜索分类返回空结构，不伪造数据
     case 'search.users':
     case 'search.playlists':
-    case 'search.podcastShows':
       return pageResult([], 0, i('offset'), i('limit', 30));
 
     // ---- 曲目 / 取流 / 歌词 ----
@@ -2889,6 +3442,18 @@ async function dispatch(method, params) {
       return await recommendFm();
     case 'fm.trash':
       return fmTrash(i('id'));
+
+    // ---- 听书 / 播客 ----
+    case 'podcast.recommend':
+      return await recommendPodcasts(i('limit', 20));
+    case 'podcast.episodes':
+      return await podcastEpisodes(i('showId'), s('showName'), i('offset'), i('limit', 50), b('asc', true));
+    case 'podcast.detail':
+      return await podcastDetail(i('showId'));
+    case 'podcast.subscribed':
+      return await podcastSubscribed(i('limit', 30), i('offset'));
+    case 'podcast.recentVoices':
+      return await podcastRecentVoices(i('limit', 50));
 
     // ---- 评论（只读） ----
     case 'comments.get':
