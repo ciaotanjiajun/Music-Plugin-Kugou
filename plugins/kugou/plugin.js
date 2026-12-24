@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.12
+ * @version 2026.12.24.13
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
  * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.12';
+const PLUGIN_VERSION = '2026.12.24.13';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -34,6 +34,56 @@ const KG_CONCEPT_CLIENTVER = '11440';
 const KG_USER_RECENT_MAX = 30;
 const CHART_ID_BASE = 900000000;
 const STREAM_HEADERS = { 'User-Agent': UA, 'Referer': 'https://www.kugou.com/' };
+// 账号资料接口返回中文省/市名称（如“广东”“中山市”），主程序地区展示使用 6 位行政区划代码。
+const KG_PROVINCE_CODE_MAP = {"北京市":"110000","北京":"110000","天津市":"120000","天津":"120000","河北省":"130000","河北":"130000","山西省":"140000","山西":"140000","内蒙古自治区":"150000","内蒙古":"150000","辽宁省":"210000","辽宁":"210000","吉林省":"220000","吉林":"220000","黑龙江省":"230000","黑龙江":"230000","上海市":"310000","上海":"310000","江苏省":"320000","江苏":"320000","浙江省":"330000","浙江":"330000","安徽省":"340000","安徽":"340000","福建省":"350000","福建":"350000","江西省":"360000","江西":"360000","山东省":"370000","山东":"370000","河南省":"410000","河南":"410000","湖北省":"420000","湖北":"420000","湖南省":"430000","湖南":"430000","广东省":"440000","广东":"440000","广西壮族自治区":"450000","广西":"450000","海南省":"460000","海南":"460000","重庆市":"500000","重庆":"500000","四川省":"510000","四川":"510000","贵州省":"520000","贵州":"520000","云南省":"530000","云南":"530000","西藏自治区":"540000","西藏":"540000","陕西省":"610000","陕西":"610000","甘肃省":"620000","甘肃":"620000","青海省":"630000","青海":"630000","宁夏回族自治区":"640000","宁夏":"640000","新疆维吾尔自治区":"650000","新疆":"650000"};
+const KG_CITY_CODE_MAP = {"市辖区":["110100","120100","310100","500100"],"石家庄市":"130100","唐山市":"130200","秦皇岛市":"130300","邯郸市":"130400","邢台市":"130500","保定市":"130600","张家口市":"130700","承德市":"130800","沧州市":"130900","廊坊市":"131000","衡水市":"131100","太原市":"140100","大同市":"140200","阳泉市":"140300","长治市":"140400","晋城市":"140500","朔州市":"140600","晋中市":"140700","运城市":"140800","忻州市":"140900","临汾市":"141000","吕梁市":"141100","呼和浩特市":"150100","包头市":"150200","乌海市":"150300","赤峰市":"150400","通辽市":"150500","鄂尔多斯市":"150600","呼伦贝尔市":"150700","巴彦淖尔市":"150800","乌兰察布市":"150900","兴安盟":"152200","锡林郭勒盟":"152500","阿拉善盟":"152900","沈阳市":"210100","大连市":"210200","鞍山市":"210300","抚顺市":"210400","本溪市":"210500","丹东市":"210600","锦州市":"210700","营口市":"210800","阜新市":"210900","辽阳市":"211000","盘锦市":"211100","铁岭市":"211200","朝阳市":"211300","葫芦岛市":"211400","长春市":"220100","吉林市":"220200","四平市":"220300","辽源市":"220400","通化市":"220500","白山市":"220600","松原市":"220700","白城市":"220800","延边朝鲜族自治州":"222400","哈尔滨市":"230100","齐齐哈尔市":"230200","鸡西市":"230300","鹤岗市":"230400","双鸭山市":"230500","大庆市":"230600","伊春市":"230700","佳木斯市":"230800","七台河市":"230900","牡丹江市":"231000","黑河市":"231100","绥化市":"231200","大兴安岭地区":"232700","南京市":"320100","无锡市":"320200","徐州市":"320300","常州市":"320400","苏州市":"320500","南通市":"320600","连云港市":"320700","淮安市":"320800","盐城市":"320900","扬州市":"321000","镇江市":"321100","泰州市":"321200","宿迁市":"321300","杭州市":"330100","宁波市":"330200","温州市":"330300","嘉兴市":"330400","湖州市":"330500","绍兴市":"330600","金华市":"330700","衢州市":"330800","舟山市":"330900","台州市":"331000","丽水市":"331100","合肥市":"340100","芜湖市":"340200","蚌埠市":"340300","淮南市":"340400","马鞍山市":"340500","淮北市":"340600","铜陵市":"340700","安庆市":"340800","黄山市":"341000","滁州市":"341100","阜阳市":"341200","宿州市":"341300","六安市":"341500","亳州市":"341600","池州市":"341700","宣城市":"341800","福州市":"350100","厦门市":"350200","莆田市":"350300","三明市":"350400","泉州市":"350500","漳州市":"350600","南平市":"350700","龙岩市":"350800","宁德市":"350900","南昌市":"360100","景德镇市":"360200","萍乡市":"360300","九江市":"360400","新余市":"360500","鹰潭市":"360600","赣州市":"360700","吉安市":"360800","宜春市":"360900","抚州市":"361000","上饶市":"361100","济南市":"370100","青岛市":"370200","淄博市":"370300","枣庄市":"370400","东营市":"370500","烟台市":"370600","潍坊市":"370700","济宁市":"370800","泰安市":"370900","威海市":"371000","日照市":"371100","临沂市":"371300","德州市":"371400","聊城市":"371500","滨州市":"371600","菏泽市":"371700","郑州市":"410100","开封市":"410200","洛阳市":"410300","平顶山市":"410400","安阳市":"410500","鹤壁市":"410600","新乡市":"410700","焦作市":"410800","濮阳市":"410900","许昌市":"411000","漯河市":"411100","三门峡市":"411200","南阳市":"411300","商丘市":"411400","信阳市":"411500","周口市":"411600","驻马店市":"411700","省直辖县级行政区划":["419000","429000","469000"],"武汉市":"420100","黄石市":"420200","十堰市":"420300","宜昌市":"420500","襄阳市":"420600","鄂州市":"420700","荆门市":"420800","孝感市":"420900","荆州市":"421000","黄冈市":"421100","咸宁市":"421200","随州市":"421300","恩施土家族苗族自治州":"422800","长沙市":"430100","株洲市":"430200","湘潭市":"430300","衡阳市":"430400","邵阳市":"430500","岳阳市":"430600","常德市":"430700","张家界市":"430800","益阳市":"430900","郴州市":"431000","永州市":"431100","怀化市":"431200","娄底市":"431300","湘西土家族苗族自治州":"433100","广州市":"440100","韶关市":"440200","深圳市":"440300","珠海市":"440400","汕头市":"440500","佛山市":"440600","江门市":"440700","湛江市":"440800","茂名市":"440900","肇庆市":"441200","惠州市":"441300","梅州市":"441400","汕尾市":"441500","河源市":"441600","阳江市":"441700","清远市":"441800","东莞市":"441900","中山市":"442000","潮州市":"445100","揭阳市":"445200","云浮市":"445300","南宁市":"450100","柳州市":"450200","桂林市":"450300","梧州市":"450400","北海市":"450500","防城港市":"450600","钦州市":"450700","贵港市":"450800","玉林市":"450900","百色市":"451000","贺州市":"451100","河池市":"451200","来宾市":"451300","崇左市":"451400","海口市":"460100","三亚市":"460200","三沙市":"460300","儋州市":"460400","县":"500200","成都市":"510100","自贡市":"510300","攀枝花市":"510400","泸州市":"510500","德阳市":"510600","绵阳市":"510700","广元市":"510800","遂宁市":"510900","内江市":"511000","乐山市":"511100","南充市":"511300","眉山市":"511400","宜宾市":"511500","广安市":"511600","达州市":"511700","雅安市":"511800","巴中市":"511900","资阳市":"512000","阿坝藏族羌族自治州":"513200","甘孜藏族自治州":"513300","凉山彝族自治州":"513400","贵阳市":"520100","六盘水市":"520200","遵义市":"520300","安顺市":"520400","毕节市":"520500","铜仁市":"520600","黔西南布依族苗族自治州":"522300","黔东南苗族侗族自治州":"522600","黔南布依族苗族自治州":"522700","昆明市":"530100","曲靖市":"530300","玉溪市":"530400","保山市":"530500","昭通市":"530600","丽江市":"530700","普洱市":"530800","临沧市":"530900","楚雄彝族自治州":"532300","红河哈尼族彝族自治州":"532500","文山壮族苗族自治州":"532600","西双版纳傣族自治州":"532800","大理白族自治州":"532900","德宏傣族景颇族自治州":"533100","怒江傈僳族自治州":"533300","迪庆藏族自治州":"533400","拉萨市":"540100","日喀则市":"540200","昌都市":"540300","林芝市":"540400","山南市":"540500","那曲市":"540600","阿里地区":"542500","西安市":"610100","铜川市":"610200","宝鸡市":"610300","咸阳市":"610400","渭南市":"610500","延安市":"610600","汉中市":"610700","榆林市":"610800","安康市":"610900","商洛市":"611000","兰州市":"620100","嘉峪关市":"620200","金昌市":"620300","白银市":"620400","天水市":"620500","武威市":"620600","张掖市":"620700","平凉市":"620800","酒泉市":"620900","庆阳市":"621000","定西市":"621100","陇南市":"621200","临夏回族自治州":"622900","甘南藏族自治州":"623000","西宁市":"630100","海东市":"630200","海北藏族自治州":"632200","黄南藏族自治州":"632300","海南藏族自治州":"632500","果洛藏族自治州":"632600","玉树藏族自治州":"632700","海西蒙古族藏族自治州":"632800","银川市":"640100","石嘴山市":"640200","吴忠市":"640300","固原市":"640400","中卫市":"640500","乌鲁木齐市":"650100","克拉玛依市":"650200","吐鲁番市":"650400","哈密市":"650500","昌吉回族自治州":"652300","博尔塔拉蒙古自治州":"652700","巴音郭楞蒙古自治州":"652800","阿克苏地区":"652900","克孜勒苏柯尔克孜自治州":"653000","喀什地区":"653100","和田地区":"653200","伊犁哈萨克自治州":"654000","塔城地区":"654200","阿勒泰地区":"654300","自治区直辖县级行政区划":"659000"};
+function regionText(raw) {
+  return clean(stripHtml(toStr(raw))).replace(/\s+/g, '');
+}
+function resolveProvinceCode(raw) {
+  if (raw === undefined || raw === null) return 0;
+  const rawText = regionText(raw);
+  if (!rawText) return 0;
+  if (/^\d+$/.test(rawText)) {
+    const n = toInt(rawText, 0);
+    if (n >= 100000 && n <= 999999) return n;
+    if (n >= 10 && n <= 99) return n * 10000;
+    if (n >= 1000 && n <= 9999) return n * 100;
+    return 0;
+  }
+  const direct = KG_PROVINCE_CODE_MAP[rawText];
+  if (direct) return toInt(direct, 0);
+  const shortName = rawText.replace(/(壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区|省|市)$/g, '');
+  if (shortName && KG_PROVINCE_CODE_MAP[shortName]) return toInt(KG_PROVINCE_CODE_MAP[shortName], 0);
+  const keys = Object.keys(KG_PROVINCE_CODE_MAP);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf(rawText) === 0 || rawText.indexOf(keys[i]) === 0) {
+      return toInt(KG_PROVINCE_CODE_MAP[keys[i]], 0);
+    }
+  }
+  return 0;
+}
+function resolveCityCode(raw, provinceCode) {
+  if (raw === undefined || raw === null) return 0;
+  const rawText = regionText(raw);
+  if (!rawText) return 0;
+  if (/^\d+$/.test(rawText)) {
+    const n = toInt(rawText, 0);
+    if (n >= 100000 && n <= 999999) return n;
+    return 0;
+  }
+  let matched = KG_CITY_CODE_MAP[rawText];
+  if (!matched && rawText.charAt(rawText.length - 1) !== '市') matched = KG_CITY_CODE_MAP[rawText + '市'];
+  if (!matched && rawText.charAt(rawText.length - 1) === '市') matched = KG_CITY_CODE_MAP[rawText.slice(0, -1)];
+  if (Array.isArray(matched)) {
+    const pref = String(toInt(provinceCode, 0)).padStart(6, '0').slice(0, 2);
+    for (let i = 0; i < matched.length; i++) {
+      if (String(matched[i]).slice(0, 2) === pref) return toInt(matched[i], 0);
+    }
+    return 0;
+  }
+  return toInt(matched, 0);
+}
 
 // ---------------- 基础工具 ----------------
 function asMap(v) {
@@ -1643,6 +1693,29 @@ async function fetchMobileAlbumSearchPage(q, page, pagesize) {
   return { items: items, total: toInt(data.total, items.length) };
 }
 
+async function fetchMobileSpecialSearchPage(q, page, pagesize) {
+  const j = await fetchMobileSearchJson('special', '搜索歌单', q, page, pagesize);
+  const data = asMap(j.data);
+  let raw = asList(data.info);
+  if (!raw.length) raw = asList(data.lists);
+  const items = raw.map(dtoPlaylist).filter(function (p) { return p.id > 0 && p.name; });
+  return { items: items, total: toInt(data.total, items.length) };
+}
+
+async function searchPlaylists(keyword, offset, limit) {
+  const q = clean(keyword);
+  const off = Math.max(0, toInt(offset));
+  const lim = clampLimit(limit, 30);
+  if (!q) return pageResult([], 0, off, lim);
+  const result = await fetchMobileSearchWindow(function (page, pagesize) {
+    return fetchMobileSpecialSearchPage(q, page, pagesize);
+  }, off, lim);
+  if (off < result.total && !result.items.length) {
+    throw makeErr('搜索歌单返回异常：结果总数为 ' + result.total + ' 但未解析出歌单');
+  }
+  return pageResult(result.items, result.total, off, lim);
+}
+
 // 手机端搜索接口单页返回上限为 30；offset/limit 不落在页边界时最多补拉后续页，避免少返回曲目。
 async function fetchMobileSearchWindow(fetchPage, off, lim, fixedPageSize) {
   const ps = fixedPageSize && fixedPageSize > 0 ? fixedPageSize : lim;
@@ -1823,24 +1896,25 @@ async function chartsList() {
 
 async function fetchPlaylistWindowById(id, offset, limit) {
   const pid = toInt(id);
-  if (pid >= CLOUD_PLAYLIST_ID_BASE) {
-    return await cloudPlaylistTracksWindow(pid, offset, limit);
-  }
   const off = Math.max(0, toInt(offset));
   const lim = clampLimit(limit, 100);
   const page = Math.floor(off / lim) + 1;
   const rem = off % lim;
   let raw;
   let total;
-  if (isChartId(id)) {
-    const rankid = rankIdFromPlaylistId(id);
+  // 榜单 ID（900000000+）高于云歌单基线（800000000+），必须先按榜单判断，
+  // 否则榜单会被误送进云歌单链路并报“未找到对应歌单”。
+  if (isChartId(pid)) {
+    const rankid = rankIdFromPlaylistId(pid);
     if (rankid <= 0) throw makeErr('无效的榜单 ID');
     const r = await fetchRankSongsPage(rankid, page, lim);
     raw = r.raw;
     total = r.total;
+  } else if (pid >= CLOUD_PLAYLIST_ID_BASE) {
+    return await cloudPlaylistTracksWindow(pid, offset, limit);
   } else {
-    if (toInt(id) <= 0) throw makeErr('无效的歌单 ID');
-    const r = await fetchSpecialSongsPage(id, page, lim);
+    if (pid <= 0) throw makeErr('无效的歌单 ID');
+    const r = await fetchSpecialSongsPage(pid, page, lim);
     raw = r.raw;
     total = r.total;
   }
@@ -1854,7 +1928,6 @@ async function fetchPlaylistWindowById(id, offset, limit) {
 async function playlistDetail(id) {
   const pid = toInt(id);
   if (pid <= 0) throw makeErr('无效的歌单 ID');
-  if (pid >= CLOUD_PLAYLIST_ID_BASE) return await cloudPlaylistDetail(pid);
   if (isChartId(pid)) {
     const rankid = rankIdFromPlaylistId(pid);
     const chartRaw = await fetchChartInfo(rankid);
@@ -1873,6 +1946,7 @@ async function playlistDetail(id) {
     info.trackCount = total || tracks.length;
     return { info: info, tracks: tracks };
   }
+  if (pid >= CLOUD_PLAYLIST_ID_BASE) return await cloudPlaylistDetail(pid);
   const infoRaw = await fetchSpecialInfo(pid);
   let info = dtoPlaylist(infoRaw);
   const rawTracks = [];
@@ -1993,8 +2067,8 @@ async function artistDetail(id) {
     const r = await fetchSingerSongsPage(sid, 1, 10);
     hotSongs = normalizeTrackList(r.raw, '');
     flushCache();
-  } catch (_) {
-    hotSongs = [];
+  } catch (e) {
+    throw makeErr('获取歌手热门歌曲失败：' + cleanMsg(e));
   }
   return { artist: artist, hotSongs: hotSongs };
 }
@@ -2605,6 +2679,83 @@ function buildKugooCookie(userId, token, appid, ct, nickname, avatarUrl) {
   return 'KuGoo=' + encodeURIComponent(inner);
 }
 
+function buildAuthResultFromProfile(profileRaw, candRaw, userId, token, appid, ct) {
+  const profile = asMap(profileRaw);
+  const cand = asMap(candRaw);
+  const respUserId = toInt(profile.userid, toInt(profile.user_id, 0));
+  if (respUserId > 0 && respUserId !== userId) {
+    throw makeErr('酷狗登录校验返回的用户 ID 与本地凭证不一致，请重新登录', 'auth_invalid');
+  }
+  const nickname = clean(stripHtml(toStr(
+    profile.nickname,
+    toStr(profile.username, toStr(profile.name, toStr(cand.nickname, '')))
+  ))) || ('酷狗用户' + userId);
+  const avatarUrl = fixImage(toStr(
+    profile.pic,
+    toStr(profile.avatar, toStr(profile.user_pic, toStr(profile.head_img, toStr(cand.avatarUrl, ''))))
+  ));
+  let vip = cand.vip === true;
+  if (toInt(profile.vip_type, 0) > 0 || toInt(profile.is_vip, 0) === 1 || toInt(profile.vip, 0) === 1) vip = true;
+  const cookiesOut = buildKugooCookie(userId, token, appid, ct, nickname, avatarUrl);
+  const appTokens = {};
+  appTokens[String(appid)] = { appid: appid, token: token, ct: ct };
+  return {
+    user: {
+      loggedIn: true,
+      userId: userId,
+      nickname: nickname,
+      avatarUrl: avatarUrl,
+      vip: vip,
+    },
+    saved: {
+      cookies: cookiesOut,
+      userId: userId,
+      token: token,
+      appid: appid,
+      ct: ct,
+      nickname: nickname,
+      avatarUrl: avatarUrl,
+      vip: vip,
+      appTokens: appTokens,
+    },
+  };
+}
+
+async function validateAuthWithProfile(userId, token, appid, ct, candRaw) {
+  const creds = {
+    userId: userId,
+    token: token,
+    appid: appid,
+    ct: ct,
+    nickname: clean(toStr(asMap(candRaw).nickname, '')),
+    avatarUrl: fixImage(toStr(asMap(candRaw).avatarUrl, '')),
+    appTokens: {},
+  };
+  creds.appTokens[String(appid)] = { appid: appid, token: token, ct: ct };
+  let profile;
+  try {
+    if (appid !== 1005) {
+      throw makeErr('账号资料校验仅支持 appid=1005 凭证', 'auth_appid_mismatch');
+    }
+    profile = await fetchKugouProfile(creds);
+  } catch (e) {
+    const code = e && e.code ? toStr(e.code) : '';
+    const msg = cleanMsg(e);
+    if (code === 'auth_appid_mismatch') throw e;
+    if (/2001[78]|token\s*(?:无效|失效|错误)|登录.*失效/i.test(msg)) {
+      throw makeErr('Cookie 已失效或 token 无效（账号资料校验失败），请重新登录', 'auth_invalid');
+    }
+    if (/网络请求失败|网络|timeout|timed out|ECONN|ENOTFOUND/i.test(msg)) {
+      throw makeErr('酷狗登录校验网络失败，请稍后重试', 'auth_network');
+    }
+    throw makeErr('酷狗登录校验未通过：账号资料接口返回异常（' + msg + '）', 'auth_response');
+  }
+  if (!isPlainObject(profile) || !Object.keys(profile).length) {
+    throw makeErr('酷狗登录校验未通过：账号资料接口返回空数据，请稍后重试或重新登录', 'auth_response');
+  }
+  return buildAuthResultFromProfile(profile, candRaw, userId, token, appid, ct);
+}
+
 async function validateAuth(candRaw) {
   const cand = asMap(candRaw);
   const userId = toInt(cand.userId);
@@ -2700,6 +2851,11 @@ async function validateAuth(candRaw) {
   const hasKuGoo = kuGooCandidates.length > 0;
   const hasResponseCredential = !!(respUserId || respToken || hasKuGoo);
   if (!hasResponseCredential) {
+    // 部分 appid=1005 登录态在 autologin 上只返回空回调 kg_auth()（无 JSON、无凭证）；
+    // 此时改用该 appid 的账号资料接口验证 token 是否真实有效，避免误报 auth_response。
+    if (appid === 1005) {
+      return await validateAuthWithProfile(userId, token, appid, ct, cand);
+    }
     if (!body.trim() && !headerStringsCI(resp.headers, 'set-cookie').length) {
       throw makeErr('酷狗登录校验返回空白响应，请稍后重试', 'auth_response');
     }
@@ -3196,6 +3352,9 @@ async function loginWithCookie(raw) {
   const prev = state.auth ? Object.assign({}, state.auth) : null;
   const res = await validateAuth(cand);
   state.auth = res.saved;
+  if (prev && toInt(prev.userId, 0) === toInt(res.saved.userId, 0)) {
+    state.auth.appTokens = mergeAuthTokenMaps(prev, res.saved);
+  }
   saveState();
   hostLog('Cookie 登录校验成功');
   return res.user;
@@ -4456,7 +4615,9 @@ async function fetchKugouSubscribedAlbums(creds) {
 }
 
 async function userSubscribedAlbums(limit, offset) {
-  const creds = requireKugouLogin('收藏专辑');
+  const base = currentAuthCreds();
+  if (!base) throw makeErr('查看酷狗收藏专辑需要先登录');
+  const creds = requireResolvedCredsForAppid(base, 1005, '查看酷狗收藏专辑');
   const albums = await fetchKugouSubscribedAlbums(creds);
   const out = pagedSlice(albums, limit, offset);
   hostLog('user.subscribedAlbums 返回 ' + out.length + ' 条');
@@ -4471,7 +4632,9 @@ async function userEvents() {
 // ---------------- 云歌单写入（新建 / 收藏 / 编辑 / 删除 / 曲目 / 排序 / 喜欢） ----------------
 const CLOUD_PLAYLIST_ID_BASE = 800000000;
 const CLOUD_PLAYLIST_MEMO_LIMIT = 64;
+const CLOUD_PLAYLIST_SYNTH_OFFSET = 50000000; // 无 listid 的有效歌单使用 850000000..899999998 区间，避开 900000000+ 榜单
 let cloudPlaylistMemo = {};
+let cloudPlaylistGhostMemo = {};
 
 function bytesToBase64(bytes) {
   const list = Array.isArray(bytes) ? bytes : [];
@@ -4740,22 +4903,116 @@ function cloudPlaylistListId(row) {
   return toInt(m.listid, toInt(m.list_id, toInt(m.listId, 0)));
 }
 
+function cloudPlaylistGidCandidates(row) {
+  const m = asMap(row);
+  const raw = [
+    m.list_create_gid, m.global_collection_id, m.global_collectionid,
+    m.gid, m.global_specialid, m.global_special_id,
+  ];
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < raw.length; i++) {
+    const gid = clean(toStr(raw[i], ''));
+    if (!gid || seen[gid]) continue;
+    if (/^\d+$/.test(gid) && !/collection/i.test(gid)) continue;
+    seen[gid] = true;
+    out.push(gid);
+  }
+  return out;
+}
+
 function cloudPlaylistGid(row) {
-  return firstText([
-    row.global_collection_id, row.global_specialid, row.global_collectionid,
-    row.list_create_gid, row.gid,
-  ]);
+  const list = cloudPlaylistGidCandidates(row);
+  // 收藏歌单的 global_collection_id 可能是当前账号的收藏壳 ID（里面没有曲目），
+  // 源歌单的真实 global_collection_id 在 list_create_gid，因此优先返回 list_create_gid。
+  return list.length ? list[0] : '';
+}
+
+function cloudPlaylistSpecialCandidates(row) {
+  const m = asMap(row);
+  const raw = [
+    m.specialid, m.special_id, m.specialId,
+    m.global_specialid, m.global_special_id,
+    m.musiclib_id, m.musicLibId, m.musiclibid,
+    m.from_listid,
+    m.list_create_listid, m.create_listid,
+  ];
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < raw.length; i++) {
+    const sid = toInt(raw[i], 0);
+    if (sid <= 0 || seen[String(sid)]) continue;
+    seen[String(sid)] = true;
+    out.push(sid);
+  }
+  return out;
+}
+
+function cloudPlaylistIsLikedRow(row) {
+  const m = asMap(row);
+  const isDef = toInt(m.is_def, toInt(m.isDef, 0));
+  const type = toInt(m.type, toInt(m.list_type, 0));
+  const name = clean(stripHtml(firstText([m.name, m.listname, m.specialname])));
+  if (isDef === 2) return true;
+  return type === 0 && name === '我喜欢' && cloudPlaylistListId(m) === 2;
+}
+
+function cloudPlaylistIsDefaultRow(row) {
+  const m = asMap(row);
+  const isDef = toInt(m.is_def, toInt(m.isDef, 0));
+  const type = toInt(m.type, toInt(m.list_type, 0));
+  const name = clean(stripHtml(firstText([m.name, m.listname, m.specialname])));
+  if (isDef === 1) return true;
+  return type === 0 && name === '默认收藏' && cloudPlaylistListId(m) === 1;
+}
+
+function cloudPlaylistSyntheticHostId(row) {
+  const m = asMap(row);
+  const key = [
+    cloudPlaylistGid(m),
+    cloudPlaylistSpecialCandidates(m).join(','),
+    clean(stripHtml(firstText([m.name, m.listname, m.specialname, m.special_name]))),
+    toInt(m.list_create_userid, toInt(m.create_userid, 0)),
+  ].join('|');
+  if (key === '|||' || key === '|||0') return 0;
+  const digest = md5Hex(key).slice(0, 8);
+  const n = parseInt(digest, 16);
+  if (!isFinite(n)) return 0;
+  return CLOUD_PLAYLIST_ID_BASE + CLOUD_PLAYLIST_SYNTH_OFFSET + (n % 49999999);
+}
+
+function cloudPlaylistHostId(row) {
+  const m = asMap(row);
+  const listid = cloudPlaylistListId(m);
+  if (listid > 0) return CLOUD_PLAYLIST_ID_BASE + listid;
+  const ghost = cloudPlaylistSyntheticHostId(m);
+  if (ghost > 0 && !cloudPlaylistGhostMemo[String(ghost)]) memoCloudPlaylistRow(m);
+  return ghost;
+}
+
+function pruneCloudPlaylistMemo() {
+  let keys = Object.keys(cloudPlaylistMemo);
+  if (keys.length > CLOUD_PLAYLIST_MEMO_LIMIT) {
+    for (let i = 0; i < keys.length - CLOUD_PLAYLIST_MEMO_LIMIT; i++) delete cloudPlaylistMemo[keys[i]];
+  }
+  keys = Object.keys(cloudPlaylistGhostMemo);
+  if (keys.length > CLOUD_PLAYLIST_MEMO_LIMIT) {
+    for (let i = 0; i < keys.length - CLOUD_PLAYLIST_MEMO_LIMIT; i++) delete cloudPlaylistGhostMemo[keys[i]];
+  }
 }
 
 function memoCloudPlaylistRow(row) {
   const m = asMap(row);
   const listid = cloudPlaylistListId(m);
-  if (listid <= 0) return;
-  cloudPlaylistMemo[String(listid)] = Object.assign({}, m, { listid: listid });
-  const keys = Object.keys(cloudPlaylistMemo);
-  if (keys.length > CLOUD_PLAYLIST_MEMO_LIMIT) {
-    for (let i = 0; i < keys.length - CLOUD_PLAYLIST_MEMO_LIMIT; i++) delete cloudPlaylistMemo[keys[i]];
+  if (listid > 0) {
+    cloudPlaylistMemo[String(listid)] = Object.assign({}, m, { listid: listid });
+    pruneCloudPlaylistMemo();
+    return;
   }
+  const ghost = cloudPlaylistSyntheticHostId(m);
+  if (ghost <= 0) return;
+  cloudPlaylistGhostMemo[String(ghost)] = Object.assign({}, m, { __ghostHostId: ghost });
+  pruneCloudPlaylistMemo();
 }
 
 function findCloudArrayAndTotal(data, keys, totalKeys) {
@@ -4901,15 +5158,28 @@ function findCloudPlaylistRow(rows, listid) {
   return null;
 }
 
+function findCloudPlaylistRowByHostId(rows, pid) {
+  const list = asList(rows);
+  for (let i = 0; i < list.length; i++) {
+    if (cloudPlaylistHostId(list[i]) === pid) return list[i];
+  }
+  const listid = pid - CLOUD_PLAYLIST_ID_BASE;
+  if (listid > 0 && listid < CLOUD_PLAYLIST_SYNTH_OFFSET && cloudPlaylistMemo[String(listid)]) {
+    return cloudPlaylistMemo[String(listid)];
+  }
+  if (cloudPlaylistGhostMemo[String(pid)]) return cloudPlaylistGhostMemo[String(pid)];
+  return null;
+}
+
 function mapCloudPlaylistDto(row, creds) {
   const m = asMap(row);
-  const listid = cloudPlaylistListId(m);
-  if (listid <= 0) return null;
   const isDef = toInt(m.is_def, toInt(m.isDef, 0));
   const isSystemOwned = isDef === 1 || isDef === 2;
   // 账号系统歌单「我喜欢」(is_def=2) 与「默认收藏」(is_def=1) 属于账号自有系统歌单，
-  // 不能被专辑判定误过滤；普通自建 / 收藏歌单保留（含空歌单）。
+  // 不能被专辑判定误过滤；普通自建 / 收藏歌单保留（含空歌单、缺 listid 但有 gid/specialid 的有效歌单）。
   if (!isSystemOwned && isCollectionAlbumRow(m)) return null;
+  const hostId = cloudPlaylistHostId(m);
+  if (hostId <= 0) return null;
   const count = toInt(m.count, toInt(m.songcount, toInt(m.song_count, 0)));
   const listType = toInt(m.type, toInt(m.list_type, 0));
   const name = firstText([m.name, m.listname, m.specialname, m.special_name]) ||
@@ -4928,7 +5198,7 @@ function mapCloudPlaylistDto(row, creds) {
   // 「我喜欢」与「默认收藏」是账号系统歌单，即使上游 type 异常也绝不标成收藏歌单。
   const subscribed = listType === 1 && !isSystemOwned;
   return {
-    id: CLOUD_PLAYLIST_ID_BASE + listid,
+    id: hostId,
     name: clean(stripHtml(name)) || '未命名歌单',
     coverUrl: fixImage(coverRaw),
     trackCount: count,
@@ -4948,11 +5218,14 @@ function requireUserCloudPlaylistRow(snap, listid) {
 async function resolveOwnedCloudPlaylist(creds, pid, label) {
   const id = toInt(pid);
   if (id < CLOUD_PLAYLIST_ID_BASE) throw makeErr('该歌单不是当前酷狗账号的云歌单，无法' + label);
-  const listid = id - CLOUD_PLAYLIST_ID_BASE;
-  if (listid <= 0) throw makeErr('无效的歌单 ID');
+  const rawListid = id - CLOUD_PLAYLIST_ID_BASE;
+  if (rawListid <= 0) throw makeErr('无效的歌单 ID');
+  if (rawListid >= CLOUD_PLAYLIST_SYNTH_OFFSET) {
+    throw makeErr('该歌单缺少云歌单 listid（仅含收藏来源标识），无法' + label);
+  }
   const snap = await fetchCloudPlaylists(creds);
-  const row = requireUserCloudPlaylistRow(snap, listid);
-  return { listid: listid, row: row, snap: snap };
+  const row = requireUserCloudPlaylistRow(snap, rawListid);
+  return { listid: rawListid, row: row, snap: snap };
 }
 
 function normalizeCloudTrackRaw(raw) {
@@ -5058,12 +5331,28 @@ function sortCloudRowsForDisplay(rows) {
   return list;
 }
 
+function cloudTrackDedupeKey(raw) {
+  const m = asMap(raw);
+  const audio = asMap(m.audio_info);
+  const info = asMap(m.info);
+  const fid = toInt(m.fileid, toInt(m.file_id, toInt(m.fileId, 0)));
+  if (fid > 0) return 'f:' + fid;
+  const hash = firstHash(m.hash, m.FileHash, m.Hash, audio.hash, info.hash);
+  if (hash) return 'h:' + hash;
+  const mix = toInt(firstText([m.mixsongid, m.mix_songid, m.album_audio_id, m.AlbumAudioID, m.audio_id, m.id]), 0);
+  if (mix > 0) return 'i:' + mix;
+  return '';
+}
+
 async function fetchCloudTracksByListId(creds, listid, type, label) {
   const rows = [];
   const seen = {};
   let total = 0;
   let totalKnown = false;
   let listInfo = {};
+  let rawReceived = 0;
+  let duplicates = 0;
+  let stalled = false;
   const pageSize = 300;
   for (let page = 1; page <= 50; page++) {
     const now = Math.floor(Date.now() / 1000);
@@ -5092,15 +5381,19 @@ async function fetchCloudTracksByListId(creds, listid, type, label) {
         total = env.total;
         totalKnown = true;
       }
+    } else if (env.total !== null && env.total > total) {
+      total = env.total;
+      totalKnown = true;
     }
+    rawReceived += env.rows.length;
     let added = 0;
     for (let i = 0; i < env.rows.length; i++) {
       const row = env.rows[i];
-      const m = asMap(row);
-      const fid = toInt(m.fileid, toInt(m.file_id, 0));
-      const hash = firstText([m.hash, m.FileHash, m.Hash]);
-      const key = fid > 0 ? ('f:' + fid) : (hash ? ('h:' + hash) : ('row:' + page + ':' + i));
-      if (seen[key]) continue;
+      const key = cloudTrackDedupeKey(row) || ('row:' + page + ':' + i);
+      if (seen[key]) {
+        duplicates++;
+        continue;
+      }
       seen[key] = true;
       rows.push(row);
       added++;
@@ -5108,20 +5401,32 @@ async function fetchCloudTracksByListId(creds, listid, type, label) {
     if (!env.rows.length) break;
     if (totalKnown && rows.length >= total) break;
     if (!totalKnown && env.rows.length < pageSize) break;
-    if (added === 0) break;
+    if (added === 0) {
+      stalled = true;
+      break;
+    }
   }
   return {
     rows: sortCloudRowsForDisplay(rows),
     total: totalKnown ? Math.max(total, rows.length) : rows.length,
     listInfo: listInfo,
+    rawCount: rawReceived,
+    duplicates: duplicates,
+    stalled: stalled,
+    incomplete: totalKnown && rows.length < total,
   };
 }
 
 async function fetchCloudTracksByGid(creds, gid, label) {
   const rows = [];
+  const seen = {};
   let total = 0;
+  let totalKnown = false;
+  let consumed = 0;
+  let duplicates = 0;
+  let stalled = false;
   const pageSize = 300;
-  for (let page = 1; page <= 20; page++) {
+  for (let page = 1; page <= 50; page++) {
     const now = Math.floor(Date.now() / 1000);
     const j = await cloudGatewayCall('GET', '/v2/get_other_list_file_nofilt', {
       appid: '1005',
@@ -5130,7 +5435,7 @@ async function fetchCloudTracksByGid(creds, gid, label) {
       userid: creds.userId,
       token: creds.token,
       area_code: 1,
-      begin_idx: rows.length,
+      begin_idx: consumed,
       plat: 1,
       type: 1,
       mode: 1,
@@ -5142,14 +5447,120 @@ async function fetchCloudTracksByGid(creds, gid, label) {
       need_rd: 0,
     }, undefined, { 'x-router': 'pubsongs.kugou.com' }, label || '获取歌单曲目', creds);
     const env = extractCloudTrackEnvelope(j, label || '获取歌单曲目');
-    total = env.total || total;
-    for (let i = 0; i < env.rows.length; i++) rows.push(env.rows[i]);
+    if (env.total !== null) {
+      if (!totalKnown || env.total > total) total = env.total;
+      totalKnown = true;
+    }
     if (!env.rows.length) break;
-    if (total > 0 && rows.length >= total) break;
-    if (total <= 0 && env.rows.length < pageSize) break;
-    if (rows.length <= 0) break;
+    let added = 0;
+    for (let i = 0; i < env.rows.length; i++) {
+      const row = env.rows[i];
+      const key = cloudTrackDedupeKey(row) || ('row:' + page + ':' + i);
+      if (seen[key]) {
+        duplicates++;
+        continue;
+      }
+      seen[key] = true;
+      rows.push(row);
+      added++;
+    }
+    // begin_idx 必须按服务端实际返回并消费的原始行数推进，不能按去重后的 rows.length；
+    // 否则接口分页存在重叠/重复记录时偏移会偏小，导致反复取同一段或漏取后续曲目。
+    consumed += env.rows.length;
+    if (totalKnown && rows.length >= total) break;
+    if (!totalKnown && env.rows.length < pageSize) break;
+    if (added === 0) {
+      stalled = true;
+      break;
+    }
   }
-  return { rows: rows, total: total || rows.length };
+  return {
+    rows: sortCloudRowsForDisplay(rows),
+    total: totalKnown ? Math.max(total, rows.length) : rows.length,
+    rawCount: consumed,
+    duplicates: duplicates,
+    stalled: stalled,
+    incomplete: totalKnown && rows.length < total,
+  };
+}
+
+async function fetchLikedCloudTracks(creds, row, label) {
+  let favRow = row && isPlainObject(row) ? row : null;
+  let listid = favRow ? cloudPlaylistListId(favRow) : 0;
+  if (listid <= 0) {
+    const snap = await fetchCloudPlaylists(creds);
+    const found = findFavoriteCloudRow(snap.rows);
+    if (found) {
+      favRow = found;
+      listid = cloudPlaylistListId(found);
+    }
+  }
+  if (!favRow) throw makeErr('未找到酷狗「我喜欢」歌单，无法' + (label || '获取我喜欢歌单'));
+  if (listid <= 0) throw makeErr('酷狗「我喜欢」歌单缺少有效 listid，无法' + (label || '获取我喜欢歌单'));
+  if (isCollectionAlbumRow(favRow) && toInt(favRow.is_def, toInt(favRow.isDef, 0)) !== 2) {
+    throw makeErr('酷狗「我喜欢」歌单记录异常，无法' + (label || '获取我喜欢歌单'));
+  }
+  // 「我喜欢」使用独立的喜欢歌曲链路：先定位 is_def=2 的喜欢歌单，再按该 listid + type=0 拉取；
+  // 不把喜欢歌单当作普通自建/收藏歌单处理，也不走公开 special 回退。
+  return await fetchCloudTracksByListId(creds, listid, 0, label || '获取我喜欢歌单');
+}
+
+async function fetchPublicSpecialPlaylistTracks(specialId, label) {
+  const sid = toInt(specialId, 0);
+  if (sid <= 0) throw makeErr('无效的公开歌单 ID');
+  let info;
+  try {
+    info = await fetchSpecialInfo(sid);
+  } catch (e) {
+    throw makeErr('special/info 获取歌单信息失败：' + cleanMsg(e));
+  }
+  const rows = [];
+  const seen = {};
+  let total = 0;
+  let totalKnown = false;
+  let rawReceived = 0;
+  let duplicates = 0;
+  let stalled = false;
+  const pageSize = 300;
+  for (let page = 1; page <= 50; page++) {
+    const r = await fetchSpecialSongsPage(sid, page, pageSize);
+    if (page === 1 && r.total > 0) {
+      total = r.total;
+      totalKnown = true;
+    } else if (r.total > total) {
+      total = r.total;
+      totalKnown = true;
+    }
+    rawReceived += r.raw.length;
+    let added = 0;
+    for (let i = 0; i < r.raw.length; i++) {
+      const row = r.raw[i];
+      const key = cloudTrackDedupeKey(row) || ('row:' + page + ':' + i);
+      if (seen[key]) {
+        duplicates++;
+        continue;
+      }
+      seen[key] = true;
+      rows.push(row);
+      added++;
+    }
+    if (!r.raw.length) break;
+    if (totalKnown && rows.length >= total) break;
+    if (!totalKnown && r.raw.length < pageSize) break;
+    if (added === 0) {
+      stalled = true;
+      break;
+    }
+  }
+  return {
+    rows: rows,
+    total: totalKnown ? Math.max(total, rows.length) : rows.length,
+    listInfo: info,
+    rawCount: rawReceived,
+    duplicates: duplicates,
+    stalled: stalled,
+    incomplete: totalKnown && rows.length < total,
+  };
 }
 
 function cloudTrackIdentity(row, fallbackCover) {
@@ -5677,7 +6088,7 @@ async function likeSet(params) {
   if (id <= 0) throw makeErr('无效的歌曲 ID');
   const liked = p.like === true || p.like === 1 || p.like === '1' || p.like === 'true';
   const fav = await resolveFavoriteList(creds);
-  const env = await fetchCloudTracksByListId(creds, fav.listid, 0, '获取我喜欢歌单');
+  const env = await fetchLikedCloudTracks(creds, fav.row, '获取我喜欢歌单');
   if (liked) {
     let entry;
     try {
@@ -5734,7 +6145,7 @@ async function userCloudPlaylists(uid, limit, offset) {
 
 async function userLikedIds(uid) {
   const base = currentAuthCreds();
-  if (!base) return [];
+  if (!base) throw makeErr('读取我喜欢歌曲需要先登录酷狗账号');
   const creds = requireResolvedCredsForAppid(base, 1005, '读取我喜欢歌曲');
   const uidNum = toInt(uid, 0);
   if (uidNum > 0 && uidNum !== creds.userId) {
@@ -5753,7 +6164,7 @@ async function userLikedIds(uid) {
   const rowCount = toInt(row.count, toInt(row.song_count, toInt(row.songcount, 0)));
   let env;
   try {
-    env = await fetchCloudTracksByListId(creds, listid, 0, '获取我喜欢歌单');
+    env = await fetchLikedCloudTracks(creds, row, '获取我喜欢歌单');
   } catch (e) {
     throw makeErr('获取我喜欢歌曲失败：' + cleanMsg(e));
   }
@@ -5785,72 +6196,171 @@ async function userLikedIds(uid) {
 async function cloudPlaylistDetail(id) {
   const creds = requireCloudActionLogin('查看账号歌单');
   const pid = toInt(id, 0);
-  const listid = pid - CLOUD_PLAYLIST_ID_BASE;
-  if (listid <= 0) throw makeErr('无效的歌单 ID');
+  if (pid < CLOUD_PLAYLIST_ID_BASE || pid >= CHART_ID_BASE) throw makeErr('无效的账号云歌单 ID');
+  const rawListid = pid - CLOUD_PLAYLIST_ID_BASE;
+  if (rawListid <= 0) throw makeErr('无效的歌单 ID');
   let snap = null;
   let row = null;
+  let snapError = null;
   try {
     snap = await fetchCloudPlaylists(creds);
-    row = findCloudPlaylistRow(snap.rows, listid);
+    row = findCloudPlaylistRowByHostId(snap.rows, pid);
   } catch (e) {
-    if (!cloudPlaylistMemo[String(listid)]) throw e;
+    snapError = e;
   }
-  if (!row) row = cloudPlaylistMemo[String(listid)] || null;
-  if (!row) throw makeErr('未找到对应歌单（可能已删除或尚未同步），请刷新歌单列表后重试');
-  const listType = toInt(row.type, 0);
-  const isPri = toInt(row.is_pri, toInt(row.isPri, 0)) === 1;
-  const gid = cloudPlaylistGid(row);
+  if (!row) {
+    row = (rawListid < CLOUD_PLAYLIST_SYNTH_OFFSET ? cloudPlaylistMemo[String(rawListid)] : null) ||
+      cloudPlaylistGhostMemo[String(pid)] || null;
+  }
+  if (!row) {
+    if (snapError) throw snapError;
+    throw makeErr('未找到对应歌单（可能已删除或尚未同步），请刷新歌单列表后重试');
+  }
+  const rowName = clean(stripHtml(firstText([
+    row.name, row.listname, row.specialname, row.special_name,
+  ]))) || (cloudPlaylistIsLikedRow(row) ? '我喜欢' : (cloudPlaylistIsDefaultRow(row) ? '默认收藏' : '未命名歌单'));
+  const listid = cloudPlaylistListId(row) || (rawListid < CLOUD_PLAYLIST_SYNTH_OFFSET ? rawListid : 0);
+  const rowListType = toInt(row.type, toInt(row.list_type, 0)) === 1 ? 1 : 0;
+  const isLiked = cloudPlaylistIsLikedRow(row);
+  const isDefault = cloudPlaylistIsDefaultRow(row);
+  const isCollected = !isLiked && !isDefault && rowListType === 1;
   const rowCount = toInt(row.count, toInt(row.song_count, toInt(row.songcount, 0)));
-  const isCollected = listType === 1;
+  const cover = cloudPlaylistCover(row);
+  const gidCandidates = cloudPlaylistGidCandidates(row);
+  const gid = gidCandidates[0] || '';
+  const specialIds = cloudPlaylistSpecialCandidates(row);
+  const baseLabel = '获取歌单「' + rowName + '」曲目';
   const attempts = [];
-  if (isCollected && gid && !isPri) attempts.push('gid');
-  attempts.push('list');
-  if (!isCollected && gid && !isPri) attempts.push('gid');
-  let env = null;
-  const errs = [];
-  for (let i = 0; i < attempts.length; i++) {
-    try {
-      const next = attempts[i] === 'gid'
-        ? await fetchCloudTracksByGid(creds, gid, '获取歌单曲目')
-        : await fetchCloudTracksByListId(creds, listid, listType === 1 ? 1 : 0, '获取歌单曲目');
-      if (next && next.rows.length === 0 && (rowCount > 0 || (next.total || 0) > 0)) {
-        const stated = Math.max(rowCount || 0, next.total || 0);
-        errs.push((attempts[i] === 'gid' ? '公开曲目接口' : '云歌单曲目接口') +
-          '返回 0 首，但歌单标注 ' + stated + ' 首');
-        continue;
+  function addAttempt(name, run) {
+    attempts.push({ name: name, run: run });
+  }
+
+  if (isLiked) {
+    // 「我喜欢」只走专用喜欢歌曲链路，不与普通云歌单或公开 special 混用。
+    addAttempt('我喜欢专用喜欢歌曲接口(listid=' + (listid || '?') + ',type=0)', async function () {
+      return await fetchLikedCloudTracks(creds, row, baseLabel);
+    });
+  } else if (isCollected) {
+    // 收藏的他人歌单：优先源歌单 global_collection_id 接口（list_create_gid 优先于收藏壳
+    // global_collection_id）；缺失/为空时用 specialid/global_specialid/musiclib_id/list_create_listid
+    // 尝试公开 special/info + special/song；最后保留云歌单 type=1 链路作为兜底。
+    for (let gi = 0; gi < gidCandidates.length; gi++) {
+      (function (gidValue, gidIndex) {
+        addAttempt('收藏歌单 global_collection_id 接口(' + (gidIndex === 0 ? '源歌单' : '备用') + ',' + gidValue + ')', async function () {
+          return await fetchCloudTracksByGid(creds, gidValue, baseLabel);
+        });
+      })(gidCandidates[gi], gi);
+    }
+    for (let si = 0; si < specialIds.length; si++) {
+      (function (sid) {
+        addAttempt('公开歌单 special/info+song(specialid=' + sid + ')', async function () {
+          return await fetchPublicSpecialPlaylistTracks(sid, baseLabel);
+        });
+      })(specialIds[si]);
+    }
+    if (listid > 0) {
+      addAttempt('云歌单曲目接口(type=1,listid=' + listid + ')', async function () {
+        return await fetchCloudTracksByListId(creds, listid, 1, baseLabel);
+      });
+    }
+  } else {
+    // 自建 / 私有歌单与「默认收藏」：按真实 type 走云歌单 v3 接口。
+    const trackType = rowListType;
+    if (listid > 0) {
+      addAttempt((isDefault ? '默认收藏云歌单接口' : '自建/私有歌单云歌单接口') +
+        '(type=' + trackType + ',listid=' + listid + ')', async function () {
+        return await fetchCloudTracksByListId(creds, listid, trackType, baseLabel);
+      });
+    }
+    // 缺 listid 但保留 gid / specialid 的有效歌单不能直接跳过，继续尝试可用回退链路。
+    for (let gi = 0; gi < gidCandidates.length; gi++) {
+      (function (gidValue) {
+        addAttempt('歌单 global_collection_id 接口', async function () {
+          return await fetchCloudTracksByGid(creds, gidValue, baseLabel);
+        });
+      })(gidCandidates[gi]);
+    }
+    if (listid <= 0) {
+      for (let si = 0; si < specialIds.length; si++) {
+        (function (sid) {
+          addAttempt('公开歌单 special/info+song(specialid=' + sid + ')', async function () {
+            return await fetchPublicSpecialPlaylistTracks(sid, baseLabel);
+          });
+        })(specialIds[si]);
       }
-      env = next;
-      break;
-    } catch (e) {
-      errs.push(cleanMsg(e));
     }
   }
-  if (!env) {
-    if (!errs.length) throw makeErr('获取歌单曲目失败');
-    const reason = errs.join('；');
-    if (reason.indexOf('获取歌单曲目失败') === 0) throw makeErr(reason);
-    throw makeErr('获取歌单曲目失败：' + reason);
+
+  if (!attempts.length) {
+    throw makeErr('打开歌单「' + rowName + '」(ID ' + pid + ') 失败：歌单缺少可用 listid/global_collection_id/specialid，无法获取曲目');
   }
-  const cover = cloudPlaylistCover(row);
-  const tracks = mapCloudTrackRowsToDtos(env.rows, cover);
+
+  const attemptLogs = [];
+  const warnings = [];
+  let chosen = null;
+  for (let ai = 0; ai < attempts.length; ai++) {
+    const attempt = attempts[ai];
+    let next;
+    try {
+      next = await attempt.run();
+    } catch (e) {
+      const msg = attempt.name + '失败：' + cleanMsg(e);
+      attemptLogs.push(msg);
+      hostLog('cloudPlaylistDetail pid=' + pid + ' name=' + rowName + ' path=' + attempt.name + ' failed=' + cleanMsg(e));
+      continue;
+    }
+    const rawRows = asList(next && next.rows);
+    const stated = Math.max(rowCount || 0, toInt(next && next.total, 0));
+    if (!rawRows.length && stated > 0) {
+      const msg = attempt.name + '返回 0 首，但歌单标注 ' + stated + ' 首';
+      attemptLogs.push(msg);
+      hostLog('cloudPlaylistDetail pid=' + pid + ' name=' + rowName + ' path=' + attempt.name + ' empty-mismatch=' + stated);
+      continue;
+    }
+    if (rawRows.length) {
+      const mapped = mapCloudTrackRowsToDtos(rawRows, cover);
+      if (!mapped.length) {
+        const msg = attempt.name + '返回 ' + rawRows.length + ' 条曲目，但未能解析出有效曲目';
+        attemptLogs.push(msg);
+        hostLog('cloudPlaylistDetail pid=' + pid + ' name=' + rowName + ' path=' + attempt.name + ' parse-failed=' + rawRows.length);
+        continue;
+      }
+      if (mapped.length < rawRows.length) {
+        warnings.push(attempt.name + '部分曲目无法解析（原始 ' + rawRows.length + ' 条，解析 ' + mapped.length + ' 条）');
+      }
+      if (next && next.incomplete) {
+        warnings.push(attempt.name + '分页不完整（已加载 ' + mapped.length + ' 首，服务端总数 ' + (next.total || 0) + '）');
+      }
+      chosen = { env: next, tracks: mapped, name: attempt.name };
+      hostLog('cloudPlaylistDetail pid=' + pid + ' name=' + rowName + ' path=' + attempt.name + ' loaded=' + mapped.length + ' ok');
+      break;
+    }
+    // 接口成功且歌单标注 0 首、返回 0 条：真实空歌单，不是接口失败。
+    chosen = { env: next, tracks: [], name: attempt.name };
+    hostLog('cloudPlaylistDetail pid=' + pid + ' name=' + rowName + ' path=' + attempt.name + ' empty-ok');
+    break;
+  }
+  if (!chosen) {
+    throw makeErr('打开歌单「' + rowName + '」(ID ' + pid +
+      (listid ? ', listid=' + listid : '') + ') 失败：' + attemptLogs.join('；'));
+  }
   flushCache();
-  if (!tracks.length && env.rows.length > 0) {
-    throw makeErr('获取歌单曲目失败：接口返回 ' + env.rows.length + ' 条曲目，但未能解析出有效曲目');
+  if (warnings.length) {
+    hostLog('cloudPlaylistDetail pid=' + pid + ' name=' + rowName + ' 警告：' + warnings.join('；'));
   }
-  if (!tracks.length && (rowCount > 0 || (env.total || 0) > 0)) {
-    const stated = Math.max(rowCount || 0, env.total || 0);
-    throw makeErr('获取歌单曲目失败：曲目接口返回 0 首，但歌单标注 ' + stated + ' 首');
-  }
+  const env = chosen.env;
+  const tracks = chosen.tracks;
   const info = mapCloudPlaylistDto(row, creds) || {
     id: pid,
-    name: clean(toStr(row.name, '未命名歌单')) || '未命名歌单',
+    name: rowName,
     coverUrl: cover,
     trackCount: rowCount,
     creatorName: creds.nickname || '酷狗音乐',
-    subscribed: listType === 1 && toInt(row.is_def, toInt(row.isDef, 0)) !== 1 && toInt(row.is_def, toInt(row.isDef, 0)) !== 2,
+    subscribed: isCollected,
   };
   info.id = pid;
-  info.trackCount = Math.max(info.trackCount || 0, env.total || 0, tracks.length);
+  info.name = rowName;
+  info.trackCount = Math.max(rowCount || 0, toInt(env && env.total, 0), tracks.length);
   return { info: info, tracks: tracks };
 }
 
@@ -5871,18 +6381,26 @@ function parseUserBirthdayMs(v) {
 }
 
 async function fetchKugouProfile(creds) {
+  if (!creds || toInt(creds.appid, 0) !== 1005) {
+    throw makeErr('获取酷狗账号资料需要 appid=1005 的登录凭证，不能使用其他 appid 的 token', 'auth_appid_mismatch');
+  }
+  const resolved = requireResolvedCredsForAppid(creds, 1005, '获取酷狗账号资料');
   const now = Math.floor(Date.now() / 1000);
-  const p = kugouRsaRawHex(JSON.stringify({ token: creds.token, clienttime: now }), KG_RSA_STD_MODULUS);
-  const body = { visit_time: now, usertype: 1, p: p, userid: creds.userId };
+  const p = kugouRsaRawHex(JSON.stringify({ token: resolved.token, clienttime: now }), KG_RSA_STD_MODULUS);
+  const body = { visit_time: now, usertype: 1, p: p, userid: resolved.userId };
   const j = await longaudioRequest('POST', '/v3/get_my_info', {
     plat: '1',
-    userid: creds.userId,
-    token: creds.token,
+    userid: resolved.userId,
+    token: resolved.token,
     appid: '1005',
     clientver: KG_ACCOUNT_CLIENTVER,
     clienttime: now,
   }, body, { 'x-router': 'usercenter.kugou.com' }, '获取酷狗账号资料');
-  return asMap(j.data);
+  const data = asMap(j.data);
+  if (!Object.keys(data).length) {
+    throw makeErr('获取酷狗账号资料返回结构异常（缺少账号资料数据）');
+  }
+  return data;
 }
 
 function mapRecentSongs(rawRows, limit) {
@@ -5918,47 +6436,80 @@ function mapRecentSongs(rawRows, limit) {
 }
 
 async function fetchKugouRecentSongs(creds, limit) {
+  if (!creds || toInt(creds.appid, 0) !== 1005) {
+    throw makeErr('获取酷狗最近播放需要 appid=1005 的登录凭证，不能使用其他 appid 的 token', 'auth_appid_mismatch');
+  }
+  const resolved = requireResolvedCredsForAppid(creds, 1005, '获取酷狗最近播放');
   const now = Math.floor(Date.now() / 1000);
   const j = await longaudioRequest('POST', '/playhistory/v1/get_songs', {
-    userid: creds.userId,
-    token: creds.token,
+    userid: resolved.userId,
+    token: resolved.token,
     appid: '1005',
     clientver: KG_ACCOUNT_CLIENTVER,
     clienttime: now,
   }, {
-    token: creds.token,
-    userid: creds.userId,
+    token: resolved.token,
+    userid: resolved.userId,
     source_classify: 'app',
     to_subdivide_sr: 1,
   }, null, '获取酷狗最近播放');
+  if (!j.data || typeof j.data !== 'object' || Array.isArray(j.data)) {
+    throw makeErr('获取酷狗最近播放返回结构异常（缺少 data 数据）');
+  }
   const data = asMap(j.data);
-  let rows = asList(data.songs);
-  if (!rows.length) rows = asList(data.list);
+  const hasSongs = Array.isArray(data.songs);
+  const hasList = Array.isArray(data.list);
+  if (!hasSongs && !hasList) {
+    throw makeErr('获取酷狗最近播放返回结构异常（缺少 songs/list 字段）');
+  }
+  let rows = hasSongs ? data.songs : data.list;
+  if (!rows.length && hasSongs && hasList) rows = data.list;
   if (!rows.length) return [];
   const songs = mapRecentSongs(rows, limit);
   flushCache();
+  if (!songs.length) {
+    throw makeErr('获取酷狗最近播放返回 ' + rows.length + ' 条记录，但未能解析出有效曲目');
+  }
   return songs;
 }
 
 async function fetchKugouGrade(creds) {
+  const appid = toInt(creds && creds.appid, 0);
+  if (appid !== 1005 && appid !== 3116) {
+    throw makeErr(
+      '获取酷狗听歌等级需要 appid=1005 或 appid=3116 的登录凭证；当前凭证 appid=' +
+        authAppidDiagnostic(creds) + '，不同 appid 的 token 不能混用，本地登录态未清除，请重新登录',
+      'auth_appid_mismatch'
+    );
+  }
+  // 必须使用与当前登录凭证匹配的 appid 签名配置，禁止固定 3116 却携带 1005 的 token 混用。
+  const resolved = requireResolvedCredsForAppid(creds, appid, '获取酷狗听歌等级');
+  const isLite = appid === 3116;
+  const clientver = isLite ? KG_LITE_CLIENTVER : KG_ACCOUNT_CLIENTVER;
+  const signSalt = isLite ? CONCEPT_SIGN_SALT : GATEWAY_SIGN_SALT;
+  const modulus = isLite ? KG_RSA_LITE_MODULUS : KG_RSA_STD_MODULUS;
   const now = Math.floor(Date.now() / 1000);
-  const key = md5Hex(KG_LITE_APPID + CONCEPT_SIGN_SALT + KG_LITE_CLIENTVER + now);
-  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, userid: creds.userId }), KG_RSA_LITE_MODULUS);
+  const key = md5Hex(String(appid) + signSalt + clientver + now);
+  const p = kugouRsaRawHex(JSON.stringify({
+    clienttime: now,
+    userid: resolved.userId,
+    token: resolved.token,
+  }), modulus);
   const body = JSON.stringify({
     mid: '-',
     type: 1,
     uuid: '-',
-    userid: creds.userId,
+    userid: resolved.userId,
     p: p,
-    appid: KG_LITE_APPID,
-    clientver: KG_LITE_CLIENTVER,
+    appid: appid,
+    clientver: toInt(clientver, 0),
     clienttime: now,
     key: key,
   });
   const resp = await rawRequest('http://userinfo.user.kugou.com/v2/get_grade_info?dfid=-', {
     method: 'POST',
     noCookie: true,
-    userAgent: 'Android15-1070-' + KG_LITE_CLIENTVER + '-201-0-get_user_grade_info-wifi',
+    userAgent: 'Android15-1070-' + clientver + '-201-0-get_user_grade_info-wifi',
     headers: {
       'Accept': '*/*',
       'Content-Type': 'text/plain; charset=ISO-8859-1',
@@ -5981,7 +6532,14 @@ async function fetchKugouGrade(creds) {
     const code = toInt(j.error_code, 0) || toInt(j.errcode, 0);
     throw makeErr('获取酷狗听歌等级返回异常' + (code ? '（错误码 ' + code + '）' : ''));
   }
-  return asMap(j.data);
+  const data = asMap(j.data);
+  if (!Object.keys(data).length || (
+    data.p_grade === undefined && data.p_grade_point === undefined &&
+    data.p_current_point === undefined && data.p_next_grade_point === undefined
+  )) {
+    throw makeErr('获取酷狗听歌等级返回结构异常（缺少等级字段）');
+  }
+  return data;
 }
 
 function buildUserDetail(info, creds, recentSongs, socialCounts) {
@@ -6009,7 +6567,17 @@ function buildUserDetail(info, creds, recentSongs, socialCounts) {
   const hasRelationFolloweds = sc.followeds !== undefined && sc.followeds !== null && isFinite(Number(sc.followeds));
   const follows = hasRelationFollows ? Math.max(0, toInt(sc.follows, 0)) : (profileFollows === null ? 0 : Math.max(0, profileFollows));
   const followeds = hasRelationFolloweds ? Math.max(0, toInt(sc.followeds, 0)) : (profileFolloweds === null ? 0 : Math.max(0, profileFolloweds));
-  const listenSongs = toInt(d.listen_songs, toInt(d.listen_song_count, toInt(d.play_count, toInt(d.listen_count, 0))));
+  // /v3/get_my_info 没有 listen_songs 字段；duration 为服务端累计听歌时长（分钟），
+  // 其余接口若提供明确曲目计数则优先采用，不能再把旧字段缺失固定解析成 0。
+  const listenRaw = firstFiniteInt([
+    d.listen_songs, d.listen_song_count, d.play_count, d.listen_count, d.duration,
+  ]);
+  const rawProvince = d.province !== undefined && d.province !== null && regionText(d.province)
+    ? d.province : d.province_id;
+  const province = resolveProvinceCode(rawProvince);
+  const rawCity = d.city !== undefined && d.city !== null && regionText(d.city)
+    ? d.city : d.city_id;
+  const city = resolveCityCode(rawCity, province);
   return {
     userId: userId,
     nickname: nickname,
@@ -6017,10 +6585,10 @@ function buildUserDetail(info, creds, recentSongs, socialCounts) {
     signature: signature,
     follows: follows,
     followeds: followeds,
-    listenSongs: listenSongs,
+    listenSongs: listenRaw === null ? 0 : Math.max(0, listenRaw),
     birthdayMs: parseUserBirthdayMs(d.birthday),
-    province: toInt(d.province, toInt(d.province_id, 0)),
-    city: toInt(d.city, toInt(d.city_id, 0)),
+    province: province,
+    city: city,
     recentSongs: asList(recentSongs),
   };
 }
@@ -6028,50 +6596,51 @@ function buildUserDetail(info, creds, recentSongs, socialCounts) {
 async function userDetail(limit) {
   const creds = currentAuthCreds();
   if (!creds) {
-    hostLog('user.detail 未登录，返回空资料与最近在听');
-    return emptyUserDetail();
+    throw makeErr('查看酷狗账号资料需要先登录');
   }
   const standardCreds = resolveCredsForAppid(creds, 1005);
-  let info = {};
-  let profileOk = false;
   if (!standardCreds) {
-    hostLog('user.detail 缺少 appid=1005 凭证，跳过账号资料与最近播放接口，本地登录态未清除');
-  } else {
-    try {
-      info = await fetchKugouProfile(standardCreds);
-      profileOk = true;
-      const freshNick = clean(stripHtml(toStr(info.nickname, toStr(info.username, ''))));
-      const freshAvatar = fixImage(toStr(info.pic, toStr(info.avatar, toStr(info.user_pic, toStr(info.head_img, '')))));
-      let changed = false;
-      if (freshNick && freshNick !== state.auth.nickname) {
-        state.auth.nickname = freshNick;
-        changed = true;
-      }
-      if (freshAvatar && freshAvatar !== state.auth.avatarUrl) {
-        state.auth.avatarUrl = freshAvatar;
-        changed = true;
-      }
-      if (changed) saveState();
-    } catch (e) {
-      hostLog('user.detail 账号资料接口失败，使用登录缓存：' + cleanMsg(e));
-    }
+    throw makeErr(
+      '获取酷狗账号资料需要 appid=1005 的登录凭证；当前凭证 appid=' +
+        authAppidDiagnostic(creds) + '，不同 appid 的 token 不能混用，本地登录态未清除，请重新登录酷狗账号获取匹配凭证',
+      'auth_appid_mismatch'
+    );
   }
-  let recentSongs = [];
-  if (standardCreds) {
-    try {
-      recentSongs = await fetchKugouRecentSongs(standardCreds, limit);
-      if (!recentSongs.length) hostLog('user.detail 最近播放为空');
-    } catch (e) {
-      hostLog('user.detail 最近播放加载失败，返回空列表：' + cleanMsg(e));
-      recentSongs = [];
-    }
+  let info;
+  try {
+    info = await fetchKugouProfile(standardCreds);
+  } catch (e) {
+    if (e && e.code === 'auth_appid_mismatch') throw e;
+    throw makeErr('获取酷狗账号资料失败：' + cleanMsg(e));
   }
+  const freshNick = clean(stripHtml(toStr(info.nickname, toStr(info.username, ''))));
+  const freshAvatar = fixImage(toStr(info.pic, toStr(info.avatar, toStr(info.user_pic, toStr(info.head_img, '')))));
+  let changed = false;
+  if (freshNick && state.auth && freshNick !== state.auth.nickname) {
+    state.auth.nickname = freshNick;
+    changed = true;
+  }
+  if (freshAvatar && state.auth && freshAvatar !== state.auth.avatarUrl) {
+    state.auth.avatarUrl = freshAvatar;
+    changed = true;
+  }
+  if (changed) saveState();
+
+  let recentSongs;
+  try {
+    recentSongs = await fetchKugouRecentSongs(standardCreds, limit);
+  } catch (e) {
+    if (e && e.code === 'auth_appid_mismatch') throw e;
+    throw makeErr('获取酷狗最近播放失败：' + cleanMsg(e));
+  }
+  if (!recentSongs.length) hostLog('user.detail 最近播放确认为空（接口成功返回空列表）');
+
   const socialCounts = {};
   const relationCreds = resolveCredsForAppid(creds, 3116) || standardCreds;
   if (relationCreds) {
     try {
       const followSnap = await fetchKugouFollowsSnapshot(relationCreds);
-      socialCounts.follows = followSnap.users.length;
+      socialCounts.follows = followSnap.total;
     } catch (e) {
       hostLog('user.detail 关注列表接口失败，沿用资料字段：' + cleanMsg(e));
     }
@@ -6082,40 +6651,48 @@ async function userDetail(limit) {
       hostLog('user.detail 粉丝列表接口失败，沿用资料字段：' + cleanMsg(e));
     }
   } else {
-    hostLog('user.detail 缺少可用的关系接口凭证，跳过关注与粉丝统计');
+    hostLog('user.detail 缺少可用的关系接口凭证，沿用资料字段');
   }
-  return buildUserDetail(profileOk ? info : {}, creds, recentSongs, socialCounts);
+  return buildUserDetail(info, creds, recentSongs, socialCounts);
 }
 
 async function userLevel() {
-  const empty = { level: 0, progress: 0, listenSongs: 0, nextPlayCount: 0 };
   const creds = currentAuthCreds();
   if (!creds) {
-    hostLog('user.level 未登录，返回空等级');
-    return empty;
+    throw makeErr('查看酷狗听歌等级需要先登录');
   }
-  try {
-    const data = await fetchKugouGrade(creds);
-    const level = toInt(data.p_grade, toInt(data.grade, 0));
-    const basePoint = toNum(data.p_grade_point, 0);
-    const currentPoint = toNum(data.p_current_point, 0);
-    const nextPoint = toNum(data.p_next_grade_point, 0);
-    let progress = 0;
-    if (nextPoint > basePoint) {
-      progress = Math.max(0, Math.min(1, (currentPoint - basePoint) / (nextPoint - basePoint)));
-    } else if (toInt(data.p_next_grade, 0) > level && nextPoint > 0) {
-      progress = Math.max(0, Math.min(1, currentPoint / nextPoint));
-    }
-    return {
-      level: level,
-      progress: progress,
-      listenSongs: toInt(data.listen_songs, toInt(data.listen_song_count, toInt(data.play_count, 0))),
-      nextPlayCount: toInt(data.next_play_count, toInt(data.nextPlayCount, 0)),
-    };
-  } catch (e) {
-    hostLog('user.level 加载失败，返回空等级：' + cleanMsg(e));
-    return empty;
+  const appid = toInt(creds.appid, 0) || 1005;
+  if (appid !== 1005 && appid !== 3116) {
+    throw makeErr(
+      '获取酷狗听歌等级需要 appid=1005 或 appid=3116 的登录凭证；当前凭证 appid=' +
+        authAppidDiagnostic(creds) + '，本地登录态未清除，请重新登录酷狗账号',
+      'auth_appid_mismatch'
+    );
   }
+  // 按当前凭证 appid 选择标准版(1005)/概念版(3116)签名，失败直接抛明确错误，不返回伪造的 Lv.0。
+  const data = await fetchKugouGrade(creds);
+  const level = toInt(data.p_grade, toInt(data.grade, 0));
+  const basePoint = toNum(data.p_grade_point, 0);
+  const currentPoint = toNum(data.p_current_point, toNum(data.p_grade_point, 0));
+  const nextPoint = toNum(data.p_next_grade_point, 0);
+  let progress = 0;
+  if (nextPoint > basePoint) {
+    progress = Math.max(0, Math.min(1, (currentPoint - basePoint) / (nextPoint - basePoint)));
+  } else if (toInt(data.p_next_grade, 0) > level && nextPoint > 0) {
+    progress = Math.max(0, Math.min(1, currentPoint / nextPoint));
+  }
+  const listenRaw = firstFiniteInt([
+    data.listen_songs, data.listen_song_count, data.play_count, data.listen_count, data.p_current_point,
+  ]);
+  const nextRaw = firstFiniteInt([
+    data.next_play_count, data.nextPlayCount, data.p_next_grade_point,
+  ]);
+  return {
+    level: level,
+    progress: progress,
+    listenSongs: listenRaw === null ? 0 : Math.max(0, listenRaw),
+    nextPlayCount: nextRaw === null ? 0 : Math.max(0, nextRaw),
+  };
 }
 
 // ---------------- 方法分发 ----------------
@@ -6153,10 +6730,10 @@ async function dispatch(method, params) {
       return await searchAlbums(s('keyword', s('q')), i('offset'), i('limit', 30));
     case 'search.podcastShows':
       return await searchPodcastShows(s('q', s('keyword')), i('offset'), i('limit', 30));
-    // 未支持的搜索分类返回空结构，不伪造数据
-    case 'search.users':
     case 'search.playlists':
-      return pageResult([], 0, i('offset'), i('limit', 30));
+      return await searchPlaylists(s('keyword', s('q')), i('offset'), i('limit', 30));
+    case 'search.users':
+      throw makeErr('酷狗插件暂不支持用户搜索：官方公开接口未提供可用的用户搜索能力');
 
     // ---- 曲目 / 取流 / 歌词 ----
     case 'track.detail': {
