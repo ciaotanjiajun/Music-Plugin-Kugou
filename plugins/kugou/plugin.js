@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.9
+ * @version 2026.12.24.10
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
  * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.9';
+const PLUGIN_VERSION = '2026.12.24.10';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -2400,8 +2400,8 @@ function parseCookieInput(raw) {
   if (!token) throw makeErr('Cookie 缺少「t」字段，请粘贴完整 KuGoo 值或整串 Cookie');
   const appid = toInt(
     getFieldCI(kugoo, ['a_id', 'appid']),
-    toInt(getFieldCI(pairs, ['a_id', 'appid']), 1014)
-  ) || 1014;
+    toInt(getFieldCI(pairs, ['a_id', 'appid']), 1005)
+  ) || 1005;
   const ct = toInt(
     getFieldCI(kugoo, ['ct']),
     toInt(getFieldCI(pairs, ['ct']), Math.floor(Date.now() / 1000))
@@ -2555,7 +2555,7 @@ function pickAuthPositiveInt(layers, names) {
 }
 
 function buildKugooCookie(userId, token, appid, ct, nickname, avatarUrl) {
-  let inner = 'a_id=' + (toInt(appid, 1014) || 1014) +
+  let inner = 'a_id=' + (toInt(appid, 1005) || 1005) +
     '&KugooID=' + toInt(userId) +
     '&ct=' + (toInt(ct) || Math.floor(Date.now() / 1000)) +
     '&t=' + toStr(token);
@@ -2568,8 +2568,8 @@ async function validateAuth(candRaw) {
   const cand = asMap(candRaw);
   const userId = toInt(cand.userId);
   const token = clean(toStr(cand.token));
-  if (!userId || !token) throw makeErr('登录凭证不完整，请重新登录', 'auth_invalid');
-  const appid = toInt(cand.appid, 1014) || 1014;
+  if (!userId || !token) throw makeErr('登录凭证不完整，请重新登录', 'auth_param');
+  const appid = toInt(cand.appid, 1005) || 1005;
   const ct = toInt(cand.ct, Math.floor(Date.now() / 1000)) || Math.floor(Date.now() / 1000);
   const url = 'https://login-user.kugou.com/v1/autologin?' + encodeQuery({
     a_id: appid,
@@ -2593,7 +2593,7 @@ async function validateAuth(candRaw) {
   }
   const httpStatus = toInt(resp.status, 0);
   if (httpStatus < 200 || httpStatus >= 300) {
-    throw makeErr('酷狗登录校验失败（HTTP ' + httpStatus + '）', 'auth_network');
+    throw makeErr('酷狗登录校验服务暂时不可用（HTTP ' + httpStatus + '），请稍后重试', 'auth_server');
   }
   const body = toStr(resp.body).replace(/^\ufeff/, '');
   const headerInfo = parseAuthSetCookies(resp.headers);
@@ -2660,14 +2660,23 @@ async function validateAuth(candRaw) {
   const hasResponseCredential = !!(respUserId || respToken || hasKuGoo);
   if (!hasResponseCredential) {
     if (!body.trim() && !headerStringsCI(resp.headers, 'set-cookie').length) {
-      throw makeErr('酷狗登录校验返回空白响应，请稍后重试或重新登录', 'auth_invalid');
+      throw makeErr('酷狗登录校验返回空白响应，请稍后重试', 'auth_response');
     }
-    throw makeErr('酷狗登录校验未通过：响应未包含用户 ID、token 或 KuGoo 凭证', 'auth_invalid');
+    throw makeErr('酷狗登录校验未通过：响应未包含用户 ID、token 或 KuGoo 凭证，请稍后重试', 'auth_response');
+  }
+
+  const respAppidRaw = pickAuthField(sources, ['a_id', 'appid']);
+  const respAppid = toInt(respAppidRaw, 0);
+  if (respAppid > 0 && respAppid !== appid) {
+    throw makeErr(
+      '酷狗登录校验发现凭证 appid=' + respAppid + ' 与当前校验 appid=' + appid + ' 不一致，已保留本地登录态，请使用匹配 appid 的登录凭证',
+      'auth_appid_mismatch'
+    );
   }
 
   const verifiedUserId = respUserId || userId;
   const verifiedToken = respToken || token;
-  const verifiedAppid = toInt(pickAuthField(sources, ['a_id', 'appid']), 0) || appid;
+  const verifiedAppid = appid;
   const verifiedCt = toInt(pickAuthField(sources, ['ct']), 0) || ct;
   const nickname = clean(safeDecode(pickAuthField(sources, ['UserName', 'NickName', 'nickname', 'username', 'user_name', 'name']))) ||
     clean(safeDecode(toStr(cand.nickname, ''))) || ('酷狗用户' + verifiedUserId);
@@ -2677,6 +2686,12 @@ async function validateAuth(candRaw) {
   const vipVal = pickAuthField(sources, ['isVip', 'vip', 'is_vip']);
   if (toInt(vipVal, 0) === 1 || clean(vipVal).toLowerCase() === 'true') vip = true;
   const cookiesOut = buildKugooCookie(verifiedUserId, verifiedToken, verifiedAppid, verifiedCt, nickname, avatarUrl);
+  const appTokens = {};
+  appTokens[String(verifiedAppid)] = {
+    appid: verifiedAppid,
+    token: verifiedToken,
+    ct: verifiedCt,
+  };
   return {
     user: {
       loggedIn: true,
@@ -2694,6 +2709,7 @@ async function validateAuth(candRaw) {
       nickname: nickname,
       avatarUrl: avatarUrl,
       vip: vip,
+      appTokens: appTokens,
     },
   };
 }
@@ -2721,7 +2737,7 @@ function newQrDevice() {
     mid: hexToDecimalString(md5Hex(guid)),
     uuid: '-',
     dfid: '-',
-    appid: '1014',
+    appid: '1005',
     clientver: '20489',
     srcappid: '2919',
     dev: randomUpper(10),
@@ -2871,6 +2887,117 @@ function pickQrCredentialField(layers, names) {
   return '';
 }
 
+function parseQrCredentialLayers(j, pollCookies, fallbackText) {
+  const data = asMap(j && j.data);
+  const nested = asMap(data.userinfo || data.user_info || data.user || data.info);
+  const dataLayers = [data, nested];
+  const kuGooRaw = clean(toStr(cookieMapValueCI(pollCookies, ['KuGoo']) || extractKuGooRawFromText(fallbackText)));
+  const kuGoo = kuGooRaw ? parseKuGooValue(kuGooRaw) : {};
+  const rawUid = pickQrCredentialField(dataLayers, ['userid', 'KugooID', 'KugooId', 'kugoo_id', 'kugouid', 'uid', 'user_id']) ||
+    getFieldCI(kuGoo, ['KugooID', 'KugooId', 'kugoo_id', 'userid', 'uid']) ||
+    cookieMapValueCI(pollCookies, ['userid', 'KugooID', 'KugooId', 'kugoo_id', 'uid']);
+  const uid = toInt(rawUid, 0);
+  const rawToken = pickQrCredentialField(dataLayers, ['token', 't']) ||
+    getFieldCI(kuGoo, ['t', 'token']) ||
+    cookieMapValueCI(pollCookies, ['token', 't']);
+  const token = clean(toStr(rawToken));
+  const rawAppid = pickQrCredentialField(dataLayers, ['a_id', 'appid']) || getFieldCI(kuGoo, ['a_id', 'appid']);
+  const reportedAppid = toInt(rawAppid, 0);
+  const qrCt = toInt(
+    pickQrCredentialField(dataLayers, ['ct']) || getFieldCI(kuGoo, ['ct']),
+    Math.floor(Date.now() / 1000)
+  ) || Math.floor(Date.now() / 1000);
+  const nickname = clean(safeDecode(toStr(
+    pickQrCredentialField(dataLayers, ['nickname', 'NickName', 'nick_name', 'username', 'user_name', 'UserName', 'name']) ||
+    getFieldCI(kuGoo, ['NickName', 'nickname'])
+  )));
+  const avatarUrl = fixImage(safeDecode(toStr(
+    pickQrCredentialField(dataLayers, ['user_pic', 'pic', 'Pic', 'avatarUrl', 'avatar', 'head_img']) ||
+    getFieldCI(kuGoo, ['Pic', 'UserPic', 'pic', 'avatar'])
+  )));
+  return {
+    uid: uid,
+    token: token,
+    kuGooRaw: kuGooRaw,
+    reportedAppid: reportedAppid,
+    ct: qrCt,
+    nickname: nickname,
+    avatarUrl: avatarUrl,
+  };
+}
+
+async function pollQrCredentialForAppid(session, key, appid) {
+  const dev = session.device;
+  const targetAppid = toInt(appid, 0);
+  if (!targetAppid) return null;
+  const params = webSignedParams({
+    dfid: dev.dfid,
+    mid: dev.mid,
+    uuid: dev.uuid,
+    appid: String(targetAppid),
+    clientver: targetAppid === 3116 ? KG_CONCEPT_CLIENTVER : dev.clientver,
+    clienttime: Math.floor(Date.now() / 1000),
+    plat: 4,
+    srcappid: dev.srcappid,
+    qrcode: key,
+    dev: dev.dev,
+  });
+  const reqOpts = {
+    noCookie: true,
+    userAgent: MUA,
+    headers: { 'Referer': 'https://www.kugou.com/' },
+  };
+  const cookieHeader = cookieMapToHeader(session.cookies);
+  if (cookieHeader) reqOpts.headers['Cookie'] = cookieHeader;
+  let wrapped;
+  try {
+    wrapped = await getJsonWithResponse(
+      'https://login-user.kugou.com/v2/get_userinfo_qrcode?' + encodeQuery(params),
+      '查询扫码登录状态',
+      reqOpts
+    );
+  } catch (e) {
+    hostLog('扫码附加凭证请求失败 appid=' + targetAppid + ' code=' + toStr(e && e.code, 'network'));
+    return null;
+  }
+  const j = asMap(wrapped.json);
+  const data = asMap(j.data);
+  const st = toInt(data.status, -1);
+  const apiCode = toInt(j.error_code, toInt(j.errorCode, 0));
+  if (st !== 4) {
+    hostLog('扫码附加凭证未就绪 appid=' + targetAppid + ' status=' + st + ' errorCode=' + apiCode);
+    return null;
+  }
+  const pollCookies = collectSetCookiePairs(wrapped.resp.headers);
+  const parsed = parseQrCredentialLayers(j, pollCookies, wrapped.body);
+  if (!parsed.uid || !parsed.token) {
+    hostLog('扫码附加凭证字段不完整 appid=' + targetAppid);
+    return null;
+  }
+  if (parsed.reportedAppid > 0 && parsed.reportedAppid !== targetAppid) {
+    hostLog('扫码附加凭证 appid 不一致 expected=' + targetAppid + ' actual=' + parsed.reportedAppid);
+    return null;
+  }
+  let res;
+  try {
+    res = await validateAuth({
+      cookies: parsed.kuGooRaw ? ('KuGoo=' + encodeURIComponent(normalizeKuGooRaw(parsed.kuGooRaw))) : ('userid=' + parsed.uid + '; token=' + parsed.token),
+      userId: parsed.uid,
+      token: parsed.token,
+      appid: targetAppid,
+      ct: parsed.ct,
+      nickname: parsed.nickname,
+      avatarUrl: parsed.avatarUrl,
+    });
+  } catch (e) {
+    hostLog('扫码附加凭证校验失败 appid=' + targetAppid + ' code=' + toStr(e && e.code, '') + ' errorCode=' + apiCode);
+    return null;
+  }
+  if (!res || !res.saved || toInt(res.saved.appid, 0) !== targetAppid) return null;
+  hostLog('扫码附加凭证获取成功 appid=' + targetAppid + ' fields=userId,token');
+  return res.saved;
+}
+
 async function pollQrLogin(key) {
   const k = clean(toStr(key));
   if (!k) return { status: 'failed', message: '缺少二维码登录 key', rawStatus: -1, errorCode: '' };
@@ -2884,6 +3011,7 @@ async function pollQrLogin(key) {
     };
   }
   const dev = session.device;
+  const expectedAppid = toInt(dev.appid, 1005) || 1005;
   const params = webSignedParams({
     dfid: dev.dfid,
     mid: dev.mid,
@@ -2929,19 +3057,8 @@ async function pollQrLogin(key) {
   }
   if (st === 4) {
     const pollCookies = collectSetCookiePairs(wrapped.resp.headers);
-    const nested = asMap(data.userinfo || data.user_info || data.user || data.info);
-    const dataLayers = [data, nested];
-    const kuGooRaw = clean(toStr(cookieMapValueCI(pollCookies, ['KuGoo']) || extractKuGooRawFromText(wrapped.body)));
-    const kuGoo = kuGooRaw ? parseKuGooValue(kuGooRaw) : {};
-    const rawUid = pickQrCredentialField(dataLayers, ['userid', 'KugooID', 'KugooId', 'kugoo_id', 'kugouid', 'uid', 'user_id']) ||
-      getFieldCI(kuGoo, ['KugooID', 'KugooId', 'kugoo_id', 'userid', 'uid']) ||
-      cookieMapValueCI(pollCookies, ['userid', 'KugooID', 'KugooId', 'kugoo_id', 'uid']);
-    const uid = toInt(rawUid, 0);
-    const rawToken = pickQrCredentialField(dataLayers, ['token', 't']) ||
-      getFieldCI(kuGoo, ['t', 'token']) ||
-      cookieMapValueCI(pollCookies, ['token', 't']);
-    const token = clean(toStr(rawToken));
-    if (!uid || !token) {
+    const parsed = parseQrCredentialLayers(j, pollCookies, wrapped.body);
+    if (!parsed.uid || !parsed.token) {
       return {
         status: 'failed',
         message: '扫码已确认但未返回完整登录凭证，请刷新二维码重试',
@@ -2950,37 +3067,30 @@ async function pollQrLogin(key) {
         errorCode: apiCode,
       };
     }
-    const qrAppid = toInt(
-      pickQrCredentialField(dataLayers, ['a_id', 'appid']) || getFieldCI(kuGoo, ['a_id', 'appid']),
-      toInt(dev.appid, 1014) || 1014
-    ) || 1014;
-    const qrCt = toInt(
-      pickQrCredentialField(dataLayers, ['ct']) || getFieldCI(kuGoo, ['ct']),
-      Math.floor(Date.now() / 1000)
-    ) || Math.floor(Date.now() / 1000);
-    const nickname = clean(safeDecode(toStr(
-      pickQrCredentialField(dataLayers, ['nickname', 'NickName', 'nick_name', 'username', 'user_name', 'UserName', 'name']) ||
-      getFieldCI(kuGoo, ['NickName', 'nickname'])
-    )));
-    const avatarUrl = fixImage(safeDecode(toStr(
-      pickQrCredentialField(dataLayers, ['user_pic', 'pic', 'Pic', 'avatarUrl', 'avatar', 'head_img']) ||
-      getFieldCI(kuGoo, ['Pic', 'UserPic', 'pic', 'avatar'])
-    )));
+    if (parsed.reportedAppid > 0 && parsed.reportedAppid !== expectedAppid) {
+      return {
+        status: 'failed',
+        message: '扫码成功但返回凭证 appid=' + parsed.reportedAppid + ' 与登录 appid=' + expectedAppid + ' 不一致',
+        reason: 'appid_mismatch',
+        rawStatus: st,
+        errorCode: apiCode,
+      };
+    }
     const cand = {
-      cookies: kuGooRaw ? ('KuGoo=' + encodeURIComponent(normalizeKuGooRaw(kuGooRaw))) : ('userid=' + uid + '; token=' + token),
-      userId: uid,
-      token: token,
-      appid: qrAppid,
-      ct: qrCt,
-      nickname: nickname,
-      avatarUrl: avatarUrl,
+      cookies: parsed.kuGooRaw ? ('KuGoo=' + encodeURIComponent(normalizeKuGooRaw(parsed.kuGooRaw))) : ('userid=' + parsed.uid + '; token=' + parsed.token),
+      userId: parsed.uid,
+      token: parsed.token,
+      appid: expectedAppid,
+      ct: parsed.ct,
+      nickname: parsed.nickname,
+      avatarUrl: parsed.avatarUrl,
     };
     let res;
     try {
       res = await validateAuth(cand);
     } catch (e) {
       const reason = cleanMsg(e);
-      hostLog('扫码登录校验失败 code=' + toStr(e && e.code, '') + ' reason=' + reason);
+      hostLog('扫码登录校验失败 appid=' + expectedAppid + ' code=' + toStr(e && e.code, '') + ' reason=' + reason);
       return {
         status: 'failed',
         message: '扫码成功但登录态校验失败：' + reason,
@@ -2989,10 +3099,21 @@ async function pollQrLogin(key) {
         rawStatus: st,
       };
     }
+    if (expectedAppid === 1005) {
+      const liteSaved = await pollQrCredentialForAppid(session, k, 3116);
+      if (liteSaved && liteSaved.appid === 3116) {
+        if (!isPlainObject(res.saved.appTokens)) res.saved.appTokens = {};
+        res.saved.appTokens['3116'] = {
+          appid: 3116,
+          token: liteSaved.token,
+          ct: liteSaved.ct,
+        };
+      }
+    }
     state.auth = res.saved;
     saveState();
     delete qrSessions[k];
-    hostLog('扫码登录校验成功');
+    hostLog('扫码登录校验成功 appid=' + expectedAppid + ' tokens=' + Object.keys(asMap(res.saved.appTokens)).join(','));
     return { status: 'authorized', message: '登录成功', account: res.user, rawStatus: st, errorCode: apiCode };
   }
   const errMsg = clean(toStr(j.error, toStr(data.error, toStr(j.errmsg, toStr(j.message, '')))));
@@ -3051,7 +3172,10 @@ async function fetchAccount() {
     }
     throw e;
   }
-  state.auth = Object.assign({}, state.auth, res.saved);
+  const prevAuth = state.auth;
+  const nextAuth = Object.assign({}, prevAuth, res.saved);
+  nextAuth.appTokens = mergeAuthTokenMaps(prevAuth, res.saved);
+  state.auth = nextAuth;
   saveState();
   return res.user;
 }
@@ -3059,7 +3183,7 @@ async function fetchAccount() {
 async function logoutAccount() {
   const a = state.auth && typeof state.auth === 'object' ? state.auth : null;
   if (a) {
-    const appid = toInt(a.appid, 1014) || 1014;
+    const appid = toInt(a.appid, 1005) || 1005;
     const now = Math.floor(Date.now() / 1000);
     try {
       const url = 'https://loginservice.kugou.com/v2/loginout/?' + encodeQuery({
@@ -3650,6 +3774,30 @@ function kugouRsaRawHex(text, modulusHex) {
   return hex;
 }
 
+function mergeAuthTokenMaps(oldAuth, newAuth) {
+  const out = {};
+  function put(id, tok, ctVal) {
+    const appid = toInt(id, 0);
+    const token = clean(toStr(tok));
+    if (!appid || !token) return;
+    out[String(appid)] = { appid: appid, token: token, ct: toInt(ctVal, 0) };
+  }
+  function absorb(a) {
+    if (!isPlainObject(a)) return;
+    const rawMap = asMap(a.appTokens);
+    for (const k in rawMap) {
+      if (!Object.prototype.hasOwnProperty.call(rawMap, k)) continue;
+      const e = asMap(rawMap[k]);
+      put(toInt(e.appid, toInt(k, 0)), e.token, e.ct);
+    }
+    const topAppid = toInt(a.appid, 0);
+    if (topAppid && clean(toStr(a.token))) put(topAppid, a.token, a.ct);
+  }
+  absorb(oldAuth);
+  absorb(newAuth);
+  return out;
+}
+
 function currentAuthCreds() {
   const a = isPlainObject(state.auth) ? state.auth : null;
   if (!a) return null;
@@ -3657,21 +3805,42 @@ function currentAuthCreds() {
   let token = clean(toStr(a.token));
   let nickname = clean(toStr(a.nickname));
   let avatarUrl = fixImage(toStr(a.avatarUrl));
-  let appid = toInt(a.appid, 1014) || 1014;
+  let appid = toInt(a.appid, 0);
   let ct = toInt(a.ct, 0);
   const cookies = clean(toStr(a.cookies));
-  if (cookies && (!userId || !token || !nickname || !avatarUrl)) {
+  let cookieCreds = null;
+  if (cookies) {
     try {
-      const c = parseCookieInput(cookies);
-      if (!userId) userId = toInt(c.userId, 0);
-      if (!token) token = clean(toStr(c.token));
-      if (!nickname) nickname = clean(toStr(c.nickname));
-      if (!avatarUrl) avatarUrl = fixImage(toStr(c.avatarUrl));
-      if (!appid || appid === 1014) appid = toInt(c.appid, appid) || appid;
-      if (!ct) ct = toInt(c.ct, 0);
+      cookieCreds = parseCookieInput(cookies);
     } catch (_) {}
   }
+  if (cookieCreds) {
+    if (!userId) userId = toInt(cookieCreds.userId, 0);
+    if (!token) token = clean(toStr(cookieCreds.token));
+    if (!nickname) nickname = clean(toStr(cookieCreds.nickname));
+    if (!avatarUrl) avatarUrl = fixImage(toStr(cookieCreds.avatarUrl));
+    if (!appid) appid = toInt(cookieCreds.appid, 1005) || 1005;
+    if (!ct) ct = toInt(cookieCreds.ct, 0);
+  }
+  if (!appid) appid = 1005;
   if (!userId || !token) return null;
+  const appTokens = {};
+  function put(id, tok, ctVal) {
+    const aid = toInt(id, 0);
+    const t = clean(toStr(tok));
+    if (!aid || !t) return;
+    appTokens[String(aid)] = { appid: aid, token: t, ct: toInt(ctVal, 0) };
+  }
+  if (cookieCreds && cookieCreds.token && (!cookieCreds.userId || toInt(cookieCreds.userId, 0) === userId)) {
+    put(toInt(cookieCreds.appid, 1005) || 1005, cookieCreds.token, cookieCreds.ct);
+  }
+  const rawMap = asMap(a.appTokens);
+  for (const k in rawMap) {
+    if (!Object.prototype.hasOwnProperty.call(rawMap, k)) continue;
+    const e = asMap(rawMap[k]);
+    put(toInt(e.appid, toInt(k, 0)), e.token, e.ct);
+  }
+  put(appid, token, ct);
   return {
     userId: userId,
     token: token,
@@ -3679,7 +3848,48 @@ function currentAuthCreds() {
     avatarUrl: avatarUrl,
     appid: appid,
     ct: ct,
+    appTokens: appTokens,
   };
+}
+
+function resolveCredsForAppid(creds, appid) {
+  const target = toInt(appid, 0);
+  if (!creds || !target) return null;
+  const tokens = asMap(creds.appTokens);
+  const entry = asMap(tokens[String(target)]);
+  let token = clean(toStr(entry.token));
+  let ct = toInt(entry.ct, 0);
+  if (!token && toInt(creds.appid, 0) === target) {
+    token = clean(toStr(creds.token));
+    ct = toInt(creds.ct, 0);
+  }
+  if (!token) return null;
+  return Object.assign({}, creds, {
+    token: token,
+    appid: target,
+    ct: ct || toInt(creds.ct, 0),
+  });
+}
+
+function authAppidDiagnostic(creds) {
+  const ids = Object.keys(asMap(creds && creds.appTokens));
+  const primary = creds ? toInt(creds.appid, 0) : 0;
+  const parts = [];
+  if (primary) parts.push(String(primary));
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i] !== String(primary)) parts.push(ids[i]);
+  }
+  return parts.join(',') || '未知';
+}
+
+function requireResolvedCredsForAppid(creds, appid, label) {
+  const resolved = resolveCredsForAppid(creds, appid);
+  if (resolved) return resolved;
+  throw makeErr(
+    (label || '酷狗账号操作') + '需要 appid=' + appid + ' 的酷狗登录凭证；当前凭证 appid=' +
+      authAppidDiagnostic(creds) + '，不同 appid 的 token 不能混用，本地登录态未清除，请重新登录酷狗账号获取匹配凭证',
+    'auth_appid_mismatch'
+  );
 }
 
 function emptyUserDetail() {
@@ -3698,54 +3908,85 @@ function emptyUserDetail() {
   };
 }
 
-// ---------------- 账号关系 / 收藏 | 概念版网关 ----------------
+// ---------------- 账号关系 / 收藏 | 账号网关（概念版 3116 或标准版 1005） ----------------
 function requireKugouLogin(action) {
   const creds = currentAuthCreds();
   if (!creds) throw makeErr('查看酷狗' + action + '需要先登录');
-  return creds;
+  const lite = resolveCredsForAppid(creds, 3116);
+  if (lite) return lite;
+  const standard = resolveCredsForAppid(creds, 1005);
+  if (standard) return standard;
+  throw makeErr(
+    '查看酷狗' + action + '需要 appid=1005 或 appid=3116 的登录凭证；当前凭证 appid=' +
+      authAppidDiagnostic(creds) + ' 无法匹配，本地登录态未清除，请重新登录酷狗账号',
+    'auth_appid_mismatch'
+  );
 }
 
 function requireCloudActionLogin(action) {
   const creds = currentAuthCreds();
   if (!creds) throw makeErr('酷狗' + action + '需要先登录账号');
-  return creds;
+  return requireResolvedCredsForAppid(creds, 1005, '酷狗' + action);
 }
 
 function accountDeviceMid(creds) {
   return hexToDecimalString(md5Hex('kugou-account-mid-' + String(creds && creds.userId ? creds.userId : 0)));
 }
 
-function conceptGatewaySignature(params, body) {
+function conceptGatewaySignature(params, body, salt) {
   const keys = Object.keys(params).filter(function (k) { return k !== 'signature'; }).sort();
   let joined = '';
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     joined += k + '=' + gatewayValueText(params[k]);
   }
-  return md5Hex(CONCEPT_SIGN_SALT + joined + toStr(body) + CONCEPT_SIGN_SALT);
+  const signSalt = salt || CONCEPT_SIGN_SALT;
+  return md5Hex(signSalt + joined + toStr(body) + signSalt);
 }
 
-function relationErrorText(code, errText, loginHint) {
+function relationErrorText(code, errText, opts) {
+  const o = opts && typeof opts === 'object' ? opts : { loginHint: !!opts };
   let out = errText ? '：' + errText : '';
   if (code) out += '（错误码 ' + code + '）';
-  if (loginHint && (code === 20017 || code === 20018)) out += '（登录状态已失效，请重新登录）';
+  if (o.loginHint && (code === 20017 || code === 20018)) {
+    const reqAppid = toInt(o.requestAppid, 0);
+    const credAppid = toInt(o.credentialAppid, 0);
+    if (reqAppid && credAppid && reqAppid !== credAppid) {
+      out += '（请求 appid=' + reqAppid + ' 与登录凭证 appid=' + credAppid +
+        ' 不一致，未清除本地登录态；请重新登录获取匹配 appid 的凭证）';
+    } else {
+      out += '（登录状态已失效，请重新登录）';
+    }
+  }
   return out;
 }
 
 async function conceptGatewayRequest(method, path, params, bodyObj, extraHeaders, label, creds) {
   const now = Math.floor(Date.now() / 1000);
   const c = creds || currentAuthCreds();
+  const reqAppid = toInt(c && c.appid, 0);
+  if (reqAppid !== 3116 && reqAppid !== 1005) {
+    throw makeErr(
+      (label || '酷狗账号接口') + '需要 appid=1005 或 appid=3116 的登录凭证；当前凭证 appid=' +
+        authAppidDiagnostic(c) + '，本地登录态未清除，请重新登录酷狗账号',
+      'auth_appid_mismatch'
+    );
+  }
+  const isLite = reqAppid === 3116;
+  const signSalt = isLite ? CONCEPT_SIGN_SALT : GATEWAY_SIGN_SALT;
+  const clientver = isLite ? KG_CONCEPT_CLIENTVER : KG_ACCOUNT_CLIENTVER;
+  const ua = isLite ? CONCEPT_UA : GATEWAY_UA;
   const mid = c ? accountDeviceMid(c) : '-';
   const p = Object.assign({
     dfid: '-',
     mid: mid,
     uuid: '-',
-    appid: KG_LITE_APPID,
-    clientver: KG_CONCEPT_CLIENTVER,
+    appid: String(reqAppid),
+    clientver: clientver,
     clienttime: now,
   }, asMap(params));
   const body = bodyObj === undefined ? '' : (typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj));
-  p.signature = conceptGatewaySignature(p, body);
+  p.signature = conceptGatewaySignature(p, body, signSalt);
   const qs = [];
   for (const k in p) {
     if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
@@ -3753,16 +3994,20 @@ async function conceptGatewayRequest(method, path, params, bodyObj, extraHeaders
   }
   const url = 'https://gateway.kugou.com' + path + (path.indexOf('?') >= 0 ? '&' : '?') + qs.join('&');
   const headers = {
-    'User-Agent': CONCEPT_UA,
+    'User-Agent': ua,
     'dfid': '-',
     'clienttime': String(now),
     'mid': mid,
     'kg-rc': '1',
     'kg-thash': '5d816a0',
     'kg-rec': '1',
-    'KG-RFB': '0',
-    'KG-TID': '700',
   };
+  if (isLite) {
+    headers['KG-RFB'] = '0';
+    headers['KG-TID'] = '700';
+  } else {
+    headers['kg-rf'] = 'B9EDA08A64250DEFFBCADDEE00F8F25F';
+  }
   const extra = asMap(extraHeaders);
   for (const k in extra) {
     if (extra[k] !== undefined && extra[k] !== null) headers[k] = String(extra[k]);
@@ -3773,7 +4018,7 @@ async function conceptGatewayRequest(method, path, params, bodyObj, extraHeaders
     noCookie: true,
     headers: headers,
     body: bodyObj === undefined ? undefined : body,
-    userAgent: CONCEPT_UA,
+    userAgent: ua,
   });
   const status = toInt(resp.status, 0);
   const text = toStr(resp.body).replace(/^\ufeff/, '');
@@ -3792,7 +4037,11 @@ async function conceptGatewayRequest(method, path, params, bodyObj, extraHeaders
   const st = j && j.status !== undefined && j.status !== null ? toInt(j.status, 0) : 1;
   const code = toInt(j && j.error_code, 0) || toInt(j && j.errcode, 0);
   if (st !== 1 || code !== 0) {
-    throw makeErr((label || '酷狗账号接口') + '返回异常' + relationErrorText(code, errText, true));
+    throw makeErr((label || '酷狗账号接口') + '返回异常' + relationErrorText(code, errText, {
+      loginHint: true,
+      requestAppid: reqAppid,
+      credentialAppid: toInt(c && c.appid, 0),
+    }));
   }
   return asMap(j);
 }
@@ -3917,7 +4166,9 @@ function mapFollowArtistRow(raw) {
 
 async function fetchKugouFollowsSnapshot(creds) {
   const now = Math.floor(Date.now() / 1000);
-  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, token: creds.token }), KG_RSA_LITE_MODULUS);
+  const isLite = toInt(creds && creds.appid, 0) === 3116;
+  const modulus = isLite ? KG_RSA_LITE_MODULUS : KG_RSA_STD_MODULUS;
+  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, token: creds.token }), modulus);
   const body = {
     merge: 2,
     need_iden_type: 1,
@@ -3958,15 +4209,22 @@ async function fetchKugouFollowsSnapshot(creds) {
 
 async function fetchKugouFansSnapshot(creds) {
   const now = Math.floor(Date.now() / 1000);
-  const key = md5Hex(KG_LITE_APPID + CONCEPT_SIGN_SALT + KG_CONCEPT_CLIENTVER + now);
-  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, token: creds.token }), KG_RSA_LITE_MODULUS);
+  const isLite = toInt(creds && creds.appid, 0) === 3116;
+  const appidUsed = isLite ? KG_LITE_APPID : '1005';
+  const clientverUsed = isLite ? KG_CONCEPT_CLIENTVER : KG_ACCOUNT_CLIENTVER;
+  const signSalt = isLite ? CONCEPT_SIGN_SALT : GATEWAY_SIGN_SALT;
+  const ua = isLite ? CONCEPT_UA : GATEWAY_UA;
+  const modulus = isLite ? KG_RSA_LITE_MODULUS : KG_RSA_STD_MODULUS;
+  const requestAppid = toInt(appidUsed, 1005) || 1005;
+  const key = md5Hex(appidUsed + signSalt + clientverUsed + now);
+  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, token: creds.token }), modulus);
   const body = JSON.stringify({
     userid: creds.userId,
     dfid: '-',
     plat: 1,
     nickimg: 1,
-    appid: Number(KG_LITE_APPID),
-    clientver: Number(KG_CONCEPT_CLIENTVER),
+    appid: Number(appidUsed),
+    clientver: Number(clientverUsed),
     mid: accountDeviceMid(creds),
     clienttime: now,
     key: key,
@@ -3975,11 +4233,11 @@ async function fetchKugouFansSnapshot(creds) {
   const resp = await rawRequest('https://relationuser.kugou.com/v2/fans_list?dfid=-', {
     method: 'POST',
     noCookie: true,
-    userAgent: CONCEPT_UA,
+    userAgent: ua,
     headers: {
       'Accept': '*/*',
       'Content-Type': 'application/json',
-      'User-Agent': CONCEPT_UA,
+      'User-Agent': ua,
       'KG-THash': '1234abc',
       'KG-Rec': '1',
       'KG-RC': '1',
@@ -4003,7 +4261,11 @@ async function fetchKugouFansSnapshot(creds) {
   const st = j && j.status !== undefined && j.status !== null ? toInt(j.status, 0) : 1;
   const code = toInt(j && j.error_code, 0) || toInt(j && j.errcode, 0);
   if (st !== 1 || code !== 0) {
-    throw makeErr('获取酷狗粉丝列表返回异常' + relationErrorText(code, errText, true));
+    throw makeErr('获取酷狗粉丝列表返回异常' + relationErrorText(code, errText, {
+      loginHint: true,
+      requestAppid: requestAppid,
+      credentialAppid: toInt(creds && creds.appid, 0) || requestAppid,
+    }));
   }
   const env = parseSocialListEnvelope(asMap(j), '获取酷狗粉丝列表');
   const users = [];
@@ -4364,26 +4626,59 @@ function cloudTokenCipher(token) {
 }
 
 async function cloudGatewayCall(method, path, queryParams, bodyObj, extraHeaders, label, creds) {
+  const q = asMap(queryParams);
+  const reqAppid = toInt(q.appid, 1005) || 1005;
+  const baseCreds = creds || currentAuthCreds();
+  const appCreds = requireResolvedCredsForAppid(baseCreds, reqAppid, label || '酷狗云歌单请求');
+  const reqToken = clean(toStr(q.token));
+  if (reqToken && reqToken !== appCreds.token) {
+    throw makeErr(
+      (label || '酷狗云歌单请求') + '凭证不一致：请求 appid=' + reqAppid +
+        ' 携带的 token 与本地该 appid 凭证不匹配，已阻止跨 appid 调用；本地登录态未清除',
+      'auth_appid_mismatch'
+    );
+  }
+  const fixedQuery = Object.assign({}, q, {
+    appid: String(reqAppid),
+    userid: appCreds.userId,
+    token: appCreds.token,
+  });
   try {
-    return await longaudioRequest(method, path, queryParams, bodyObj, extraHeaders, label);
+    return await longaudioRequest(method, path, fixedQuery, bodyObj, extraHeaders, label);
   } catch (e) {
     const msg = cleanMsg(e);
     const m = msg.match(/2001[78]/);
-    if (m) throw makeErr(label + '失败：登录状态已失效，请重新登录酷狗账号（错误码 ' + m[0] + '）');
+    if (m) {
+      const credentialAppid = toInt(appCreds && appCreds.appid, 0) || reqAppid;
+      if (credentialAppid !== reqAppid) {
+        throw makeErr((label || '酷狗云歌单请求') + '失败：请求 appid=' + reqAppid +
+          ' 与登录凭证 appid=' + credentialAppid + ' 不一致（错误码 ' + m[0] +
+          '），未清除本地登录态；请重新登录获取匹配 appid 的凭证');
+      }
+      throw makeErr(label + '失败：登录状态已失效，请重新登录酷狗账号（错误码 ' + m[0] + '）');
+    }
     throw e;
   }
 }
 
 async function cloudPost(path, bodyObj, creds, label, extraQuery) {
+  const base = creds || currentAuthCreds();
+  const resolved = requireResolvedCredsForAppid(base, 1005, (label || '酷狗云歌单请求'));
+  if (!base || toInt(base.appid, 0) !== 1005 || clean(toStr(base.token)) !== resolved.token) {
+    throw makeErr(
+      (label || '酷狗云歌单请求') + '凭证不一致：云歌单接口 appid=1005 必须使用 appid=1005 的本地凭证，已阻止跨 appid 调用；本地登录态未清除',
+      'auth_appid_mismatch'
+    );
+  }
   const now = Math.floor(Date.now() / 1000);
   const q = Object.assign({
     appid: '1005',
     clientver: KG_ACCOUNT_CLIENTVER,
     clienttime: now,
-    userid: creds.userId,
-    token: creds.token,
+    userid: resolved.userId,
+    token: resolved.token,
   }, asMap(extraQuery));
-  return await cloudGatewayCall('POST', path, q, bodyObj, null, label, creds);
+  return await cloudGatewayCall('POST', path, q, bodyObj, null, label, resolved);
 }
 
 function cloudPlaylistListId(row) {
@@ -5247,8 +5542,9 @@ async function likeSet(params) {
 }
 
 async function userCloudPlaylists(uid, limit, offset) {
-  const creds = currentAuthCreds();
-  if (!creds) return [];
+  const base = currentAuthCreds();
+  if (!base) return [];
+  const creds = requireResolvedCredsForAppid(base, 1005, '读取酷狗账号歌单');
   const uidNum = toInt(uid, 0);
   if (uidNum > 0 && uidNum !== creds.userId) throw makeErr('酷狗插件仅支持读取当前登录账号的歌单');
   const snap = await fetchCloudPlaylists(creds);
@@ -5264,8 +5560,9 @@ async function userCloudPlaylists(uid, limit, offset) {
 }
 
 async function userLikedIds(uid) {
-  const creds = currentAuthCreds();
-  if (!creds) return [];
+  const base = currentAuthCreds();
+  if (!base) return [];
+  const creds = requireResolvedCredsForAppid(base, 1005, '读取我喜欢歌曲');
   const uidNum = toInt(uid, 0);
   if (uidNum > 0 && uidNum !== creds.userId) return [];
   let snap;
@@ -5528,46 +5825,58 @@ async function userDetail(limit) {
     hostLog('user.detail 未登录，返回空资料与最近在听');
     return emptyUserDetail();
   }
+  const standardCreds = resolveCredsForAppid(creds, 1005);
   let info = {};
   let profileOk = false;
-  try {
-    info = await fetchKugouProfile(creds);
-    profileOk = true;
-    const freshNick = clean(stripHtml(toStr(info.nickname, toStr(info.username, ''))));
-    const freshAvatar = fixImage(toStr(info.pic, toStr(info.avatar, toStr(info.user_pic, toStr(info.head_img, '')))));
-    let changed = false;
-    if (freshNick && freshNick !== state.auth.nickname) {
-      state.auth.nickname = freshNick;
-      changed = true;
+  if (!standardCreds) {
+    hostLog('user.detail 缺少 appid=1005 凭证，跳过账号资料与最近播放接口，本地登录态未清除');
+  } else {
+    try {
+      info = await fetchKugouProfile(standardCreds);
+      profileOk = true;
+      const freshNick = clean(stripHtml(toStr(info.nickname, toStr(info.username, ''))));
+      const freshAvatar = fixImage(toStr(info.pic, toStr(info.avatar, toStr(info.user_pic, toStr(info.head_img, '')))));
+      let changed = false;
+      if (freshNick && freshNick !== state.auth.nickname) {
+        state.auth.nickname = freshNick;
+        changed = true;
+      }
+      if (freshAvatar && freshAvatar !== state.auth.avatarUrl) {
+        state.auth.avatarUrl = freshAvatar;
+        changed = true;
+      }
+      if (changed) saveState();
+    } catch (e) {
+      hostLog('user.detail 账号资料接口失败，使用登录缓存：' + cleanMsg(e));
     }
-    if (freshAvatar && freshAvatar !== state.auth.avatarUrl) {
-      state.auth.avatarUrl = freshAvatar;
-      changed = true;
-    }
-    if (changed) saveState();
-  } catch (e) {
-    hostLog('user.detail 账号资料接口失败，使用登录缓存：' + cleanMsg(e));
   }
   let recentSongs = [];
-  try {
-    recentSongs = await fetchKugouRecentSongs(creds, limit);
-    if (!recentSongs.length) hostLog('user.detail 最近播放为空');
-  } catch (e) {
-    hostLog('user.detail 最近播放加载失败，返回空列表：' + cleanMsg(e));
-    recentSongs = [];
+  if (standardCreds) {
+    try {
+      recentSongs = await fetchKugouRecentSongs(standardCreds, limit);
+      if (!recentSongs.length) hostLog('user.detail 最近播放为空');
+    } catch (e) {
+      hostLog('user.detail 最近播放加载失败，返回空列表：' + cleanMsg(e));
+      recentSongs = [];
+    }
   }
   const socialCounts = {};
-  try {
-    const followSnap = await fetchKugouFollowsSnapshot(creds);
-    socialCounts.follows = followSnap.users.length;
-  } catch (e) {
-    hostLog('user.detail 关注列表接口失败，沿用资料字段：' + cleanMsg(e));
-  }
-  try {
-    const fansSnap = await fetchKugouFansSnapshot(creds);
-    socialCounts.followeds = fansSnap.total;
-  } catch (e) {
-    hostLog('user.detail 粉丝列表接口失败，沿用资料字段：' + cleanMsg(e));
+  const relationCreds = resolveCredsForAppid(creds, 3116) || standardCreds;
+  if (relationCreds) {
+    try {
+      const followSnap = await fetchKugouFollowsSnapshot(relationCreds);
+      socialCounts.follows = followSnap.users.length;
+    } catch (e) {
+      hostLog('user.detail 关注列表接口失败，沿用资料字段：' + cleanMsg(e));
+    }
+    try {
+      const fansSnap = await fetchKugouFansSnapshot(relationCreds);
+      socialCounts.followeds = fansSnap.total;
+    } catch (e) {
+      hostLog('user.detail 粉丝列表接口失败，沿用资料字段：' + cleanMsg(e));
+    }
+  } else {
+    hostLog('user.detail 缺少可用的关系接口凭证，跳过关注与粉丝统计');
   }
   return buildUserDetail(profileOk ? info : {}, creds, recentSongs, socialCounts);
 }
