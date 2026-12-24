@@ -75,6 +75,11 @@
 
 推送 `main` 触发 GitHub Actions「Publish KuGou plugin」自动发布，产物 `kugou.js` 与 `plugins/kugou/plugin.js` 完全一致，附 SHA-256。
 
+- 当前 `main` 版本：`2026.12.24.4`（测试版，Tag `kugou-v2026.12.24.4`，Pre-release）。
+- 正式渠道当前最新：`2026.12.24`（Tag `kugou-v2026.12.24`）；今天不再发布第二个正式版，下一正式版按实际日期在 `2026.12.25` 发布。
+- 版本日期取实际发布当天；同一天多个测试版只递增末尾序号，不写未来日期。
+- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装 `2026.12.24.4`。
+
 | 通道 | `@version` 格式 | Tag | Release 类型 |
 |---|---|---|---|
 | 正式版 | `YYYY.MM.DD` | `kugou-vYYYY.MM.DD` | 普通 Release · Latest |
