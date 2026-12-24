@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.8
+ * @version 2026.12.24.9
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
  * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.8';
+const PLUGIN_VERSION = '2026.12.24.9';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -1781,6 +1781,10 @@ async function chartsList() {
 }
 
 async function fetchPlaylistWindowById(id, offset, limit) {
+  const pid = toInt(id);
+  if (pid >= CLOUD_PLAYLIST_ID_BASE) {
+    return await cloudPlaylistTracksWindow(pid, offset, limit);
+  }
   const off = Math.max(0, toInt(offset));
   const lim = clampLimit(limit, 100);
   const page = Math.floor(off / lim) + 1;
@@ -1809,6 +1813,7 @@ async function fetchPlaylistWindowById(id, offset, limit) {
 async function playlistDetail(id) {
   const pid = toInt(id);
   if (pid <= 0) throw makeErr('无效的歌单 ID');
+  if (pid >= CLOUD_PLAYLIST_ID_BASE) return await cloudPlaylistDetail(pid);
   if (isChartId(pid)) {
     const rankid = rankIdFromPlaylistId(pid);
     const chartRaw = await fetchChartInfo(rankid);
@@ -2695,6 +2700,9 @@ async function validateAuth(candRaw) {
 
 let qrSessions = {};
 
+const QR_LOGIN_PAGE = 'https://h5.kugou.com/apps/loginQRCode/html/index.html';
+const QR_LOGIN_APPID = '1005';
+
 function randomGuidV4() {
   const h = md5Hex(String(Date.now()) + '|' + String(Math.random()) + '|' + String(Math.random()));
   return h.slice(0, 8) + '-' + h.slice(8, 12) + '-4' + h.slice(13, 16) + '-a' + h.slice(17, 20) + '-' + h.slice(20, 32);
@@ -2720,6 +2728,67 @@ function newQrDevice() {
   };
 }
 
+function collectSetCookiePairs(headers) {
+  const out = {};
+  const vals = headerStringsCI(headers, 'set-cookie');
+  for (let i = 0; i < vals.length; i++) {
+    const parts = splitSetCookieHeader(vals[i]);
+    for (let j = 0; j < parts.length; j++) {
+      const first = parts[j].split(';')[0].trim();
+      const eq = first.indexOf('=');
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      let value = first.slice(eq + 1).trim();
+      if (!name || !value) continue;
+      if (/^".*"$/.test(value)) value = value.slice(1, -1);
+      out[name] = value;
+    }
+  }
+  return out;
+}
+
+function cookieMapToHeader(map) {
+  const m = asMap(map);
+  const parts = [];
+  for (const k in m) {
+    if (!Object.prototype.hasOwnProperty.call(m, k)) continue;
+    if (m[k] === undefined || m[k] === null || clean(toStr(m[k])) === '') continue;
+    parts.push(k + '=' + toStr(m[k]));
+  }
+  return parts.join('; ');
+}
+
+function cookieMapValueCI(map, names) {
+  const m = asMap(map);
+  const targets = {};
+  for (let i = 0; i < names.length; i++) targets[names[i].toLowerCase()] = true;
+  for (const k in m) {
+    if (!Object.prototype.hasOwnProperty.call(m, k)) continue;
+    if (targets[k.toLowerCase()] && clean(toStr(m[k])) !== '') return m[k];
+  }
+  return '';
+}
+
+function officialQrUrl(key) {
+  return QR_LOGIN_PAGE + '?appid=' + QR_LOGIN_APPID + '&qrcode=' + encodeURIComponent(key);
+}
+
+async function getJsonWithResponse(url, label, opts) {
+  const resp = await rawRequest(url, opts);
+  const status = toInt(resp.status, 0);
+  if (status < 200 || status >= 300) {
+    throw makeErr((label || '请求') + '失败（HTTP ' + status + '）');
+  }
+  const text = toStr(resp.body).replace(/^\ufeff/, '');
+  let j;
+  try {
+    j = JSON.parse(text);
+  } catch (_) {
+    throw makeErr((label || '请求') + '返回异常（非 JSON 数据）');
+  }
+  return { json: j, resp: resp, body: text };
+}
+
 async function createQrLogin() {
   const dev = newQrDevice();
   const params = webSignedParams({
@@ -2731,34 +2800,90 @@ async function createQrLogin() {
     clienttime: Math.floor(Date.now() / 1000),
     type: 1,
     plat: 4,
-    qrcode_txt: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1005&',
+    qrcode_txt: QR_LOGIN_PAGE + '?appid=' + QR_LOGIN_APPID + '&',
     srcappid: dev.srcappid,
+    dev: dev.dev,
   });
   const url = 'https://login-user.kugou.com/v2/qrcode?' + encodeQuery(params);
-  const j = await getJson(url, '获取登录二维码', {
-    noCookie: true,
-    userAgent: MUA,
-    headers: { 'Referer': 'https://www.kugou.com/' },
-  });
-  const key = clean(toStr(asMap(j.data).qrcode));
+  let wrapped;
+  try {
+    wrapped = await getJsonWithResponse(url, '获取登录二维码', {
+      noCookie: true,
+      userAgent: MUA,
+      headers: { 'Referer': 'https://www.kugou.com/' },
+    });
+  } catch (e) {
+    throw makeErr('获取酷狗登录二维码失败：' + cleanMsg(e));
+  }
+  const j = asMap(wrapped.json);
+  const data = asMap(j.data);
+  const key = clean(toStr(data.qrcode));
   if (!key) {
     const msg = clean(toStr(j.error, toStr(j.errmsg, toStr(j.message, ''))));
     const code = toInt(j.error_code, 0);
     throw makeErr('获取酷狗登录二维码失败' + (msg ? '：' + msg : (code ? '（错误码 ' + code + '）' : '')));
   }
+  const setCookie = headerStringsCI(wrapped.resp.headers, 'set-cookie');
+  const cookieMap = collectSetCookiePairs(wrapped.resp.headers);
+  const qrUrl = officialQrUrl(key);
   const keys = Object.keys(qrSessions);
-  if (keys.length >= 8) delete qrSessions[keys[0]];
-  qrSessions[key] = dev;
+  if (keys.length >= 8) {
+    let oldestKey = keys[0];
+    let oldestAt = Infinity;
+    for (let i = 0; i < keys.length; i++) {
+      const s = asMap(qrSessions[keys[i]]);
+      const at = toNum(s.createdAt, 0);
+      if (at < oldestAt) {
+        oldestAt = at;
+        oldestKey = keys[i];
+      }
+    }
+    delete qrSessions[oldestKey];
+  }
+  qrSessions[key] = {
+    device: {
+      mid: dev.mid,
+      uuid: dev.uuid,
+      dfid: dev.dfid,
+      appid: dev.appid,
+      clientver: dev.clientver,
+      srcappid: dev.srcappid,
+      dev: dev.dev,
+    },
+    cookies: cookieMap,
+    setCookie: setCookie,
+    url: qrUrl,
+    qrcodeImg: toStr(data.qrcode_img),
+    createdAt: Date.now(),
+  };
   return {
     key: key,
-    url: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=' + encodeURIComponent(key),
+    url: qrUrl,
+    qrcodeImg: toStr(data.qrcode_img),
   };
+}
+
+function pickQrCredentialField(layers, names) {
+  for (let i = 0; i < layers.length; i++) {
+    const v = pickAuthField([layers[i]], names);
+    if (v !== '' && v !== undefined && v !== null) return v;
+  }
+  return '';
 }
 
 async function pollQrLogin(key) {
   const k = clean(toStr(key));
-  if (!k) return { status: 'failed', message: '缺少二维码登录 key' };
-  const dev = qrSessions[k] || newQrDevice();
+  if (!k) return { status: 'failed', message: '缺少二维码登录 key', rawStatus: -1, errorCode: '' };
+  const session = qrSessions[k];
+  if (!session || !session.device) {
+    return {
+      status: 'expired',
+      message: '二维码已过期或登录会话已失效，请刷新二维码重试',
+      rawStatus: 0,
+      errorCode: '',
+    };
+  }
+  const dev = session.device;
   const params = webSignedParams({
     dfid: dev.dfid,
     mid: dev.mid,
@@ -2771,60 +2896,111 @@ async function pollQrLogin(key) {
     qrcode: k,
     dev: dev.dev,
   });
-  let j;
+  const reqOpts = {
+    noCookie: true,
+    userAgent: MUA,
+    headers: { 'Referer': 'https://www.kugou.com/' },
+  };
+  const cookieHeader = cookieMapToHeader(session.cookies);
+  if (cookieHeader) reqOpts.headers['Cookie'] = cookieHeader;
+  let wrapped;
   try {
-    j = await getJson('https://login-user.kugou.com/v2/get_userinfo_qrcode?' + encodeQuery(params), '查询扫码登录状态', {
-      noCookie: true,
-      userAgent: MUA,
-      headers: { 'Referer': 'https://www.kugou.com/' },
-    });
+    wrapped = await getJsonWithResponse(
+      'https://login-user.kugou.com/v2/get_userinfo_qrcode?' + encodeQuery(params),
+      '查询扫码登录状态',
+      reqOpts
+    );
   } catch (e) {
-    return { status: 'failed', message: '查询扫码状态失败：' + cleanMsg(e) };
+    return { status: 'failed', message: '查询扫码状态失败：' + cleanMsg(e), reason: cleanMsg(e), rawStatus: -1, errorCode: '' };
   }
+  const j = asMap(wrapped.json);
   const data = asMap(j.data);
   const st = toInt(data.status, -1);
+  const apiCode = toInt(j.error_code, toInt(j.errorCode, 0));
+  if (st === 0) {
+    delete qrSessions[k];
+    return { status: 'expired', message: '二维码已过期，请刷新后重试', rawStatus: st, errorCode: apiCode };
+  }
+  if (st === 1) {
+    return { status: 'waiting', message: '等待使用酷狗音乐 App 扫码', rawStatus: st, errorCode: apiCode };
+  }
+  if (st === 2 || st === 3) {
+    return { status: 'scanned', message: '已扫码，请在酷狗音乐 App 中确认登录', rawStatus: st, errorCode: apiCode };
+  }
   if (st === 4) {
-    const uid = toInt(data.userid, toInt(data.kugouid, 0));
-    const token = clean(toStr(data.token));
+    const pollCookies = collectSetCookiePairs(wrapped.resp.headers);
+    const nested = asMap(data.userinfo || data.user_info || data.user || data.info);
+    const dataLayers = [data, nested];
+    const kuGooRaw = clean(toStr(cookieMapValueCI(pollCookies, ['KuGoo']) || extractKuGooRawFromText(wrapped.body)));
+    const kuGoo = kuGooRaw ? parseKuGooValue(kuGooRaw) : {};
+    const rawUid = pickQrCredentialField(dataLayers, ['userid', 'KugooID', 'KugooId', 'kugoo_id', 'kugouid', 'uid', 'user_id']) ||
+      getFieldCI(kuGoo, ['KugooID', 'KugooId', 'kugoo_id', 'userid', 'uid']) ||
+      cookieMapValueCI(pollCookies, ['userid', 'KugooID', 'KugooId', 'kugoo_id', 'uid']);
+    const uid = toInt(rawUid, 0);
+    const rawToken = pickQrCredentialField(dataLayers, ['token', 't']) ||
+      getFieldCI(kuGoo, ['t', 'token']) ||
+      cookieMapValueCI(pollCookies, ['token', 't']);
+    const token = clean(toStr(rawToken));
     if (!uid || !token) {
-      return { status: 'failed', message: '扫码已确认但未返回完整登录凭证，请刷新二维码重试' };
+      return {
+        status: 'failed',
+        message: '扫码已确认但未返回完整登录凭证，请刷新二维码重试',
+        reason: 'missing_credentials',
+        rawStatus: st,
+        errorCode: apiCode,
+      };
     }
+    const qrAppid = toInt(
+      pickQrCredentialField(dataLayers, ['a_id', 'appid']) || getFieldCI(kuGoo, ['a_id', 'appid']),
+      toInt(dev.appid, 1014) || 1014
+    ) || 1014;
+    const qrCt = toInt(
+      pickQrCredentialField(dataLayers, ['ct']) || getFieldCI(kuGoo, ['ct']),
+      Math.floor(Date.now() / 1000)
+    ) || Math.floor(Date.now() / 1000);
+    const nickname = clean(safeDecode(toStr(
+      pickQrCredentialField(dataLayers, ['nickname', 'NickName', 'nick_name', 'username', 'user_name', 'UserName', 'name']) ||
+      getFieldCI(kuGoo, ['NickName', 'nickname'])
+    )));
+    const avatarUrl = fixImage(safeDecode(toStr(
+      pickQrCredentialField(dataLayers, ['user_pic', 'pic', 'Pic', 'avatarUrl', 'avatar', 'head_img']) ||
+      getFieldCI(kuGoo, ['Pic', 'UserPic', 'pic', 'avatar'])
+    )));
     const cand = {
-      cookies: 'userid=' + uid + '; token=' + token,
+      cookies: kuGooRaw ? ('KuGoo=' + encodeURIComponent(normalizeKuGooRaw(kuGooRaw))) : ('userid=' + uid + '; token=' + token),
       userId: uid,
       token: token,
-      appid: 1014,
-      ct: Math.floor(Date.now() / 1000),
-      nickname: clean(toStr(data.nickname, toStr(data.user_name, toStr(data.username, '')))),
-      avatarUrl: fixImage(toStr(data.user_pic, toStr(data.pic, toStr(data.avatar, '')))),
+      appid: qrAppid,
+      ct: qrCt,
+      nickname: nickname,
+      avatarUrl: avatarUrl,
     };
     let res;
     try {
       res = await validateAuth(cand);
     } catch (e) {
-      return { status: 'failed', message: '扫码成功但登录态校验失败：' + cleanMsg(e) };
+      const reason = cleanMsg(e);
+      hostLog('扫码登录校验失败 code=' + toStr(e && e.code, '') + ' reason=' + reason);
+      return {
+        status: 'failed',
+        message: '扫码成功但登录态校验失败：' + reason,
+        reason: reason,
+        errorCode: e && e.code ? toStr(e.code) : apiCode,
+        rawStatus: st,
+      };
     }
     state.auth = res.saved;
     saveState();
     delete qrSessions[k];
     hostLog('扫码登录校验成功');
-    return { status: 'authorized', message: '登录成功', account: res.user };
+    return { status: 'authorized', message: '登录成功', account: res.user, rawStatus: st, errorCode: apiCode };
   }
-  if (st === 2 || st === 3) {
-    return { status: 'scanned', message: '已扫码，请在酷狗音乐 App 中确认登录' };
-  }
-  if (st === -1 || st === 5 || st === 6) {
-    delete qrSessions[k];
-    return { status: 'expired', message: '二维码已失效，请刷新后重试' };
-  }
-  if (st === 0 || st === 1) {
-    return { status: 'waiting', message: '等待使用酷狗音乐 App 扫码' };
-  }
-  const errMsg = clean(toStr(j.error, toStr(data.error, toStr(j.message, ''))));
-  const code = toInt(j.error_code, 0);
+  const errMsg = clean(toStr(j.error, toStr(data.error, toStr(j.errmsg, toStr(j.message, '')))));
   return {
     status: 'failed',
-    message: errMsg || ('扫码登录状态异常（status=' + st + (code ? '，错误码 ' + code : '') + '）'),
+    message: errMsg || ('扫码登录状态异常（status=' + st + (apiCode ? '，错误码 ' + apiCode : '') + '）'),
+    rawStatus: st,
+    errorCode: apiCode,
   };
 }
 
@@ -2980,7 +3156,8 @@ async function longaudioRequest(method, path, params, bodyObj, extraHeaders, lab
   const errcode = toInt(j && j.errcode, 0);
   const errorCode = toInt(j && j.error_code, 0);
   if (st !== 1 || errcode !== 0 || errorCode !== 0) {
-    throw makeErr((label || '听书接口') + '返回异常' + (errText ? '：' + errText : (errorCode || errcode ? '（错误码 ' + (errorCode || errcode) + '）' : '')));
+    const code = errorCode || errcode;
+    throw makeErr((label || '听书接口') + '返回异常' + (errText ? '：' + errText : '') + (code ? '（错误码 ' + code + '）' : ''));
   }
   return asMap(j);
 }
@@ -3528,6 +3705,12 @@ function requireKugouLogin(action) {
   return creds;
 }
 
+function requireCloudActionLogin(action) {
+  const creds = currentAuthCreds();
+  if (!creds) throw makeErr('酷狗' + action + '需要先登录账号');
+  return creds;
+}
+
 function accountDeviceMid(creds) {
   return hexToDecimalString(md5Hex('kugou-account-mid-' + String(creds && creds.userId ? creds.userId : 0)));
 }
@@ -3969,6 +4152,1213 @@ async function userEvents() {
   throw makeErr('酷狗插件暂不支持用户动态：未获取到稳定的「我的动态」公开接口');
 }
 
+// ---------------- 云歌单写入（新建 / 收藏 / 编辑 / 删除 / 曲目 / 排序 / 喜欢） ----------------
+const CLOUD_PLAYLIST_ID_BASE = 800000000;
+const CLOUD_PLAYLIST_MEMO_LIMIT = 64;
+let cloudPlaylistMemo = {};
+
+function bytesToBase64(bytes) {
+  const list = Array.isArray(bytes) ? bytes : [];
+  const len = list.length;
+  let out = '';
+  for (let i = 0; i < len; i += 3) {
+    const b0 = list[i] & 0xff;
+    const has1 = i + 1 < len;
+    const has2 = i + 2 < len;
+    const b1 = has1 ? (list[i + 1] & 0xff) : 0;
+    const b2 = has2 ? (list[i + 2] & 0xff) : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_CHARS.charAt((n >> 18) & 63) + B64_CHARS.charAt((n >> 12) & 63);
+    out += has1 ? B64_CHARS.charAt((n >> 6) & 63) : '=';
+    out += has2 ? B64_CHARS.charAt(n & 63) : '=';
+  }
+  return out;
+}
+
+let aesSboxCache = null;
+function aesSboxTable() {
+  if (aesSboxCache) return aesSboxCache;
+  function xtime(x) { return ((x << 1) ^ ((x & 0x80) ? 0x1b : 0)) & 0xff; }
+  function mul(a, b) {
+    let p = 0;
+    let x = a & 0xff;
+    let y = b & 0xff;
+    for (let i = 0; i < 8; i++) {
+      if (y & 1) p ^= x;
+      x = xtime(x);
+      y >>= 1;
+    }
+    return p & 0xff;
+  }
+  function inv(a) {
+    if (!a) return 0;
+    let r = 1;
+    let base = a;
+    let e = 254;
+    while (e > 0) {
+      if (e & 1) r = mul(r, base);
+      base = mul(base, base);
+      e >>= 1;
+    }
+    return r;
+  }
+  function rotl8(x, n) { return ((x << n) | (x >> (8 - n))) & 0xff; }
+  const table = [];
+  for (let x = 0; x < 256; x++) {
+    const b = inv(x);
+    table.push((b ^ rotl8(b, 1) ^ rotl8(b, 2) ^ rotl8(b, 3) ^ rotl8(b, 4) ^ 0x63) & 0xff);
+  }
+  aesSboxCache = table;
+  return table;
+}
+
+function aes128ExpandKey(keyBytes) {
+  const w = [];
+  for (let i = 0; i < 4; i++) {
+    w.push([keyBytes[i * 4], keyBytes[i * 4 + 1], keyBytes[i * 4 + 2], keyBytes[i * 4 + 3]]);
+  }
+  let rcon = 1;
+  for (let i = 4; i < 44; i++) {
+    let t = w[i - 1].slice();
+    if (i % 4 === 0) {
+      const first = t[0];
+      t[0] = t[1];
+      t[1] = t[2];
+      t[2] = t[3];
+      t[3] = first;
+      const sb = aesSboxTable();
+      t[0] = sb[t[0]];
+      t[1] = sb[t[1]];
+      t[2] = sb[t[2]];
+      t[3] = sb[t[3]];
+      t[0] ^= rcon;
+      rcon = ((rcon << 1) ^ ((rcon & 0x80) ? 0x1b : 0)) & 0xff;
+    }
+    w.push([
+      w[i - 4][0] ^ t[0],
+      w[i - 4][1] ^ t[1],
+      w[i - 4][2] ^ t[2],
+      w[i - 4][3] ^ t[3],
+    ]);
+  }
+  return w;
+}
+
+function aesAddRoundKey(state, w, round) {
+  for (let c = 0; c < 4; c++) {
+    const col = w[round * 4 + c];
+    state[c * 4] ^= col[0];
+    state[c * 4 + 1] ^= col[1];
+    state[c * 4 + 2] ^= col[2];
+    state[c * 4 + 3] ^= col[3];
+  }
+}
+
+function aesSubShiftRows(state) {
+  const sb = aesSboxTable();
+  for (let i = 0; i < 16; i++) state[i] = sb[state[i]];
+  const old = state.slice();
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      state[c * 4 + r] = old[((c + r) % 4) * 4 + r];
+    }
+  }
+}
+
+function aesMixColumns(state) {
+  function xtime(x) { return ((x << 1) ^ ((x & 0x80) ? 0x1b : 0)) & 0xff; }
+  for (let c = 0; c < 4; c++) {
+    const i = c * 4;
+    const a0 = state[i];
+    const a1 = state[i + 1];
+    const a2 = state[i + 2];
+    const a3 = state[i + 3];
+    const t = a0 ^ a1 ^ a2 ^ a3;
+    state[i] = (a0 ^ t ^ xtime(a0 ^ a1)) & 0xff;
+    state[i + 1] = (a1 ^ t ^ xtime(a1 ^ a2)) & 0xff;
+    state[i + 2] = (a2 ^ t ^ xtime(a2 ^ a3)) & 0xff;
+    state[i + 3] = (a3 ^ t ^ xtime(a3 ^ a0)) & 0xff;
+  }
+}
+
+function aes128EncryptBlock(keyBytes, block) {
+  const w = aes128ExpandKey(keyBytes);
+  const state = block.slice();
+  aesAddRoundKey(state, w, 0);
+  for (let round = 1; round <= 9; round++) {
+    aesSubShiftRows(state);
+    aesMixColumns(state);
+    aesAddRoundKey(state, w, round);
+  }
+  aesSubShiftRows(state);
+  aesAddRoundKey(state, w, 10);
+  return state;
+}
+
+function aes128CbcEncryptPkcs7(keyBytes, ivBytes, plainBytes) {
+  const data = plainBytes.slice();
+  const pad = 16 - (data.length % 16);
+  for (let i = 0; i < pad; i++) data.push(pad);
+  const out = [];
+  let prev = ivBytes.slice();
+  for (let off = 0; off < data.length; off += 16) {
+    const block = [];
+    for (let i = 0; i < 16; i++) block.push(data[off + i] ^ prev[i]);
+    const enc = aes128EncryptBlock(keyBytes, block);
+    for (let i = 0; i < 16; i++) out.push(enc[i]);
+    prev = enc;
+  }
+  return out;
+}
+
+function randomCloudSeed() {
+  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  let seed = '';
+  for (let i = 0; i < 6; i++) seed += chars.charAt(Math.floor(Math.random() * chars.length));
+  return seed;
+}
+
+function kugouRsaPkcs1Hex(text, modulusHex) {
+  if (typeof BigInt !== 'function') throw makeErr('当前运行环境不支持歌单信息加密');
+  const bytes = utf8EncodeBytes(text);
+  const k = modulusHex.length / 2;
+  if (bytes.length > k - 11) throw makeErr('歌单信息请求体过长');
+  const block = [0, 2];
+  const padLen = k - 3 - bytes.length;
+  for (let i = 0; i < padLen; i++) {
+    const b = Math.floor(Math.random() * 255) + 1;
+    block.push(b >= 1 && b <= 255 ? b : 1);
+  }
+  block.push(0);
+  for (let i = 0; i < bytes.length; i++) block.push(bytes[i]);
+  const zero = BigInt(0);
+  const one = BigInt(1);
+  const eight = BigInt(8);
+  let value = zero;
+  for (let i = 0; i < block.length; i++) value = (value << eight) + BigInt(block[i]);
+  const modulus = BigInt('0x' + modulusHex);
+  const exponent = BigInt(65537);
+  let result = one;
+  let base = value % modulus;
+  let exp = exponent;
+  while (exp > zero) {
+    if ((exp & one) !== zero) result = (result * base) % modulus;
+    base = (base * base) % modulus;
+    exp = exp >> one;
+  }
+  let hex = result.toString(16).toUpperCase();
+  while (hex.length < k * 2) hex = '0' + hex;
+  return hex;
+}
+
+function cloudTokenCipher(token) {
+  const seed = randomCloudSeed();
+  const digest = md5Hex(seed);
+  const keyBytes = utf8EncodeBytes(digest.slice(0, 16));
+  const ivBytes = utf8EncodeBytes(digest.slice(16, 32));
+  const plain = utf8EncodeBytes(JSON.stringify({ token: toStr(token) }));
+  return {
+    enckey: kugouRsaPkcs1Hex(seed, KG_RSA_STD_MODULUS),
+    encstr: bytesToBase64(aes128CbcEncryptPkcs7(keyBytes, ivBytes, plain)),
+  };
+}
+
+async function cloudGatewayCall(method, path, queryParams, bodyObj, extraHeaders, label, creds) {
+  try {
+    return await longaudioRequest(method, path, queryParams, bodyObj, extraHeaders, label);
+  } catch (e) {
+    const msg = cleanMsg(e);
+    const m = msg.match(/2001[78]/);
+    if (m) throw makeErr(label + '失败：登录状态已失效，请重新登录酷狗账号（错误码 ' + m[0] + '）');
+    throw e;
+  }
+}
+
+async function cloudPost(path, bodyObj, creds, label, extraQuery) {
+  const now = Math.floor(Date.now() / 1000);
+  const q = Object.assign({
+    appid: '1005',
+    clientver: KG_ACCOUNT_CLIENTVER,
+    clienttime: now,
+    userid: creds.userId,
+    token: creds.token,
+  }, asMap(extraQuery));
+  return await cloudGatewayCall('POST', path, q, bodyObj, null, label, creds);
+}
+
+function cloudPlaylistListId(row) {
+  const m = asMap(row);
+  return toInt(m.listid, toInt(m.list_id, toInt(m.listId, 0)));
+}
+
+function cloudPlaylistGid(row) {
+  return firstText([
+    row.global_collection_id, row.global_specialid, row.global_collectionid,
+    row.list_create_gid, row.gid,
+  ]);
+}
+
+function memoCloudPlaylistRow(row) {
+  const m = asMap(row);
+  const listid = cloudPlaylistListId(m);
+  if (listid <= 0) return;
+  cloudPlaylistMemo[String(listid)] = Object.assign({}, m, { listid: listid });
+  const keys = Object.keys(cloudPlaylistMemo);
+  if (keys.length > CLOUD_PLAYLIST_MEMO_LIMIT) {
+    for (let i = 0; i < keys.length - CLOUD_PLAYLIST_MEMO_LIMIT; i++) delete cloudPlaylistMemo[keys[i]];
+  }
+}
+
+function extractCloudPlaylistRows(j) {
+  const data = asMap(j && j.data);
+  let rows = null;
+  if (Array.isArray(j && j.data)) {
+    rows = j.data;
+  } else {
+    const keys = ['info', 'list', 'lists', 'data'];
+    for (let i = 0; i < keys.length; i++) {
+      if (Array.isArray(data[keys[i]])) {
+        rows = data[keys[i]];
+        break;
+      }
+    }
+  }
+  if (!rows) {
+    const totalRaw = firstFiniteInt([data.total, data.count, data.list_count, data.total_count]);
+    if (totalRaw === 0) rows = [];
+    else throw makeErr('获取酷狗账号歌单返回结构异常（缺少列表数据）');
+  }
+  const totalRaw = firstFiniteInt([data.total, data.count, data.list_count, data.total_count]);
+  return {
+    rows: rows,
+    total: totalRaw === null ? rows.length : Math.max(totalRaw, rows.length),
+    totalVer: toInt(data.total_ver, toInt(data.totalVer, 0)),
+  };
+}
+
+async function fetchCloudPlaylists(creds) {
+  const rows = [];
+  let total = 0;
+  let totalVer = 0;
+  const pageSize = 100;
+  for (let page = 1; page <= 20; page++) {
+    const j = await cloudPost('/cloudlist.service/v8/get_all_list', {
+      userid: creds.userId,
+      token: creds.token,
+      total_ver: 0,
+      type: 2,
+      page: page,
+      pagesize: pageSize,
+    }, creds, '获取酷狗账号歌单', { plat: '1' });
+    const env = extractCloudPlaylistRows(j);
+    if (page === 1) {
+      total = env.total;
+      totalVer = env.totalVer;
+    }
+    for (let i = 0; i < env.rows.length; i++) {
+      rows.push(env.rows[i]);
+      memoCloudPlaylistRow(env.rows[i]);
+    }
+    if (env.rows.length < pageSize || (total > 0 && rows.length >= total)) break;
+  }
+  return { rows: rows, total: total || rows.length, totalVer: totalVer };
+}
+
+function findCloudPlaylistRow(rows, listid) {
+  const list = asList(rows);
+  for (let i = 0; i < list.length; i++) {
+    if (cloudPlaylistListId(list[i]) === listid) return list[i];
+  }
+  return null;
+}
+
+function mapCloudPlaylistDto(row, creds) {
+  const m = asMap(row);
+  const listid = cloudPlaylistListId(m);
+  if (listid <= 0) return null;
+  if (isCollectionAlbumRow(m)) return null;
+  const isDef = toInt(m.is_def, toInt(m.isDef, 0));
+  const count = toInt(m.count, toInt(m.songcount, 0));
+  if (isDef === 1 && count === 0) return null;
+  const listType = toInt(m.type, toInt(m.list_type, 0));
+  const name = firstText([m.name, m.listname, m.specialname, m.special_name]) ||
+    (isDef === 2 ? '我喜欢' : '未命名歌单');
+  const coverRaw = firstText([
+    m.pic, m.cover, m.cover_url, m.coverUrl, m.imgurl, m.sizable_cover, m.img_9, m.album_img_9,
+  ]);
+  const creatorId = toInt(m.list_create_userid, toInt(m.create_userid, 0));
+  let creatorName = firstText([m.list_create_username, m.create_username, m.nickname, m.username]);
+  if (!creatorName) {
+    if (listType === 1 && creatorId > 0) creatorName = '酷狗用户' + creatorId;
+    else if (creds && creds.nickname) creatorName = creds.nickname;
+    else creatorName = '酷狗音乐';
+  }
+  return {
+    id: CLOUD_PLAYLIST_ID_BASE + listid,
+    name: clean(stripHtml(name)) || '未命名歌单',
+    coverUrl: fixImage(coverRaw),
+    trackCount: count,
+    creatorName: clean(stripHtml(creatorName)) || '酷狗音乐',
+    subscribed: listType === 1 || isDef === 1 || isDef === 2,
+  };
+}
+
+function requireUserCloudPlaylistRow(snap, listid) {
+  const row = findCloudPlaylistRow(snap.rows, listid);
+  if (row) return row;
+  const memo = cloudPlaylistMemo[String(listid)];
+  if (memo && isPlainObject(memo)) return memo;
+  throw makeErr('未找到对应歌单（可能已删除或尚未同步），请刷新歌单列表后重试');
+}
+
+async function resolveOwnedCloudPlaylist(creds, pid, label) {
+  const id = toInt(pid);
+  if (id < CLOUD_PLAYLIST_ID_BASE) throw makeErr('该歌单不是当前酷狗账号的云歌单，无法' + label);
+  const listid = id - CLOUD_PLAYLIST_ID_BASE;
+  if (listid <= 0) throw makeErr('无效的歌单 ID');
+  const snap = await fetchCloudPlaylists(creds);
+  const row = requireUserCloudPlaylistRow(snap, listid);
+  return { listid: listid, row: row, snap: snap };
+}
+
+function normalizeCloudTrackRaw(raw) {
+  const m = asMap(raw);
+  const out = Object.assign({}, m);
+  if (!out.album_audio_id && !out.AlbumAudioID && !out.MixSongID && !out.albumAudioId && !out.EMixSongID) {
+    const mixId = toInt(m.mixsongid, toInt(m.mix_songid, 0));
+    if (mixId > 0) out.album_audio_id = mixId;
+  }
+  if (!m.songname && !m.songName && !m.SongName && !m.audio_name && m.name) {
+    const full = clean(stripHtml(toStr(m.name)));
+    const sep = full.indexOf(' - ');
+    if (sep > 0) {
+      out.SingerName = clean(full.slice(0, sep));
+      out.songname = clean(full.slice(sep + 3));
+    }
+  }
+  if (Array.isArray(m.singerinfo) && m.singerinfo.length && !Array.isArray(m.authors) && !Array.isArray(m.Singers)) {
+    const singers = [];
+    for (let i = 0; i < m.singerinfo.length; i++) {
+      const s = asMap(m.singerinfo[i]);
+      const n = clean(stripHtml(toStr(s.name, '')));
+      if (n) singers.push({ id: toInt(s.id, 0), name: n });
+    }
+    if (singers.length) out.Singers = singers;
+  }
+  const albumInfo = asMap(m.albuminfo);
+  if (Object.keys(albumInfo).length && !m.album_info) {
+    out.album_info = {
+      album_id: toInt(albumInfo.id, toInt(m.album_id, 0)),
+      album_name: clean(stripHtml(toStr(albumInfo.name, ''))),
+      cover: toStr(albumInfo.cover, toStr(m.cover, '')),
+    };
+  }
+  return out;
+}
+
+function extractCloudTrackEnvelope(j, label) {
+  const data = asMap(j && j.data);
+  let rows = null;
+  if (Array.isArray(j && j.data)) {
+    rows = j.data;
+  } else {
+    const keys = ['songs', 'info', 'list', 'lists', 'data'];
+    for (let i = 0; i < keys.length; i++) {
+      if (Array.isArray(data[keys[i]])) {
+        rows = data[keys[i]];
+        break;
+      }
+    }
+  }
+  const totalRaw = firstFiniteInt([data.count, data.total, data.song_count, data.songcount]);
+  if (!rows) {
+    if (totalRaw === 0) rows = [];
+    else throw makeErr((label || '获取歌单曲目') + '返回结构异常（缺少曲目数据）');
+  }
+  return {
+    rows: rows,
+    total: totalRaw === null ? rows.length : Math.max(totalRaw, rows.length),
+    listInfo: asMap(data.list_info),
+  };
+}
+
+function sortCloudRowsForDisplay(rows) {
+  const list = asList(rows).slice();
+  let hasSort = false;
+  for (let i = 0; i < list.length; i++) {
+    const m = asMap(list[i]);
+    if (m.sort !== undefined || m.list_sort !== undefined) {
+      hasSort = true;
+      break;
+    }
+  }
+  if (hasSort) {
+    list.sort(function (a, b) {
+      const ma = asMap(a);
+      const mb = asMap(b);
+      const sa = toInt(ma.sort, toInt(ma.list_sort, 0));
+      const sb = toInt(mb.sort, toInt(mb.list_sort, 0));
+      if (sa !== sb) return sa - sb;
+      return toInt(mb.collecttime, 0) - toInt(ma.collecttime, 0);
+    });
+    return list;
+  }
+  let hasTime = false;
+  for (let i = 0; i < list.length; i++) {
+    if (toInt(asMap(list[i]).collecttime, 0) > 0) {
+      hasTime = true;
+      break;
+    }
+  }
+  if (hasTime) {
+    list.sort(function (a, b) {
+      return toInt(asMap(b).collecttime, 0) - toInt(asMap(a).collecttime, 0);
+    });
+  }
+  return list;
+}
+
+async function fetchCloudTracksByListId(creds, listid, type, label) {
+  const rows = [];
+  let total = 0;
+  const pageSize = 300;
+  for (let page = 1; page <= 20; page++) {
+    const now = Math.floor(Date.now() / 1000);
+    const j = await cloudGatewayCall('POST', '/cloudlist.service/v4/get_list_all_file', {
+      appid: '1005',
+      clientver: KG_ACCOUNT_CLIENTVER,
+      clienttime: now,
+      userid: creds.userId,
+      token: creds.token,
+      plat: 1,
+    }, {
+      listid: listid,
+      userid: creds.userId,
+      area_code: 1,
+      show_relate_goods: 0,
+      pagesize: pageSize,
+      allplatform: 1,
+      show_cover: 1,
+      type: toInt(type, 0),
+      token: creds.token,
+      page: page,
+    }, null, label || '获取歌单曲目', creds);
+    const env = extractCloudTrackEnvelope(j, label || '获取歌单曲目');
+    total = env.total || total;
+    for (let i = 0; i < env.rows.length; i++) rows.push(env.rows[i]);
+    if (env.rows.length < pageSize || (total > 0 && rows.length >= total)) break;
+  }
+  return { rows: sortCloudRowsForDisplay(rows), total: total || rows.length };
+}
+
+async function fetchCloudTracksByGid(creds, gid, label) {
+  const rows = [];
+  let total = 0;
+  const pageSize = 300;
+  for (let page = 1; page <= 20; page++) {
+    const now = Math.floor(Date.now() / 1000);
+    const j = await cloudGatewayCall('GET', '/v2/get_other_list_file_nofilt', {
+      appid: '1005',
+      clientver: KG_ACCOUNT_CLIENTVER,
+      clienttime: now,
+      userid: creds.userId,
+      token: creds.token,
+      area_code: 1,
+      begin_idx: rows.length,
+      plat: 1,
+      type: 1,
+      mode: 1,
+      personal_switch: 1,
+      pagesize: pageSize,
+      global_collection_id: gid,
+      module: 'CloudMusic',
+      need_sort: 1,
+      need_rd: 0,
+    }, undefined, { 'x-router': 'pubsongs.kugou.com' }, label || '获取歌单曲目', creds);
+    const env = extractCloudTrackEnvelope(j, label || '获取歌单曲目');
+    total = env.total || total;
+    for (let i = 0; i < env.rows.length; i++) rows.push(env.rows[i]);
+    if (env.rows.length < pageSize || (total > 0 && rows.length >= total)) break;
+  }
+  return { rows: rows, total: total || rows.length };
+}
+
+function cloudTrackIdentity(row, fallbackCover) {
+  const m = asMap(row);
+  const normalized = normalizeCloudTrackRaw(m);
+  const ex = extractTrack(normalized, fallbackCover);
+  if (!ex) return null;
+  return {
+    id: ex.dto.id,
+    hash: ex.entry.hash,
+    fileid: toInt(m.fileid, toInt(m.file_id, 0)),
+    dto: ex.dto,
+    entry: ex.entry,
+  };
+}
+
+function mapCloudTrackRowsToDtos(rows, fallbackCover) {
+  const list = asList(rows);
+  const normalized = [];
+  for (let i = 0; i < list.length; i++) normalized.push(normalizeCloudTrackRaw(list[i]));
+  return normalizeTrackList(normalized, fallbackCover || '');
+}
+
+function cloudPlaylistCover(row) {
+  const m = asMap(row);
+  return fixImage(firstText([
+    m.pic, m.cover, m.cover_url, m.coverUrl, m.imgurl, m.sizable_cover, m.img_9, m.album_img_9,
+  ]));
+}
+
+function findCloudAddedRow(j, fallback) {
+  const fb = asMap(fallback);
+  const wantedName = clean(toStr(fb.name, ''));
+  function findIn(node, depth) {
+    if (!node || depth > 4) return null;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const hit = findIn(node[i], depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (typeof node !== 'object') return null;
+    const listid = cloudPlaylistListId(node);
+    if (listid > 0) return node;
+    const keys = ['info', 'data', 'list', 'playlists'];
+    for (let i = 0; i < keys.length; i++) {
+      const child = node[keys[i]];
+      if (child && typeof child === 'object') {
+        if (Array.isArray(child) && child.length && typeof child[0] === 'string' && keys[i] === 'info') {
+          continue;
+        }
+        const hit = findIn(child, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+  const hit = findIn(asMap(j && j.data), 0) || findIn(asMap(j), 0);
+  if (!hit) return null;
+  const row = Object.assign({}, fb, asMap(hit));
+  if (!clean(toStr(row.name, '')) && wantedName) row.name = wantedName;
+  if (row.type === undefined && fb.type !== undefined) row.type = fb.type;
+  return row;
+}
+
+async function playlistCreate(name) {
+  const creds = requireCloudActionLogin('创建歌单');
+  const title = clean(stripHtml(toStr(name)));
+  if (!title) throw makeErr('歌单名称不能为空');
+  const now = Math.floor(Date.now() / 1000);
+  const j = await cloudPost('/cloudlist.service/v5/add_list', {
+    userid: creds.userId,
+    token: creds.token,
+    total_ver: 0,
+    name: title,
+    type: 0,
+    source: 1,
+    is_pri: 0,
+    list_create_userid: 0,
+    list_create_listid: 0,
+    list_create_gid: '',
+    from_shupinmv: 0,
+  }, creds, '创建歌单', { last_time: now, last_area: 'gztx' });
+  let row = findCloudAddedRow(j, { name: title, type: 0, count: 0, is_pri: 0 });
+  let listid = row ? cloudPlaylistListId(row) : 0;
+  if (!listid) {
+    // 回执未直接包含 listid 时，重读账号歌单并按名称与最大 listid 定位新歌单。
+    try {
+      const snap = await fetchCloudPlaylists(creds);
+      let best = null;
+      for (let i = 0; i < snap.rows.length; i++) {
+        const r = asMap(snap.rows[i]);
+        if (toInt(r.type, 0) !== 0) continue;
+        if (clean(toStr(r.name, '')) !== title) continue;
+        if (!best || cloudPlaylistListId(r) > cloudPlaylistListId(best)) best = r;
+      }
+      if (best) {
+        row = best;
+        listid = cloudPlaylistListId(best);
+      }
+    } catch (_) {}
+  }
+  if (!listid) throw makeErr('创建歌单成功但接口未返回歌单 ID，请刷新歌单列表确认');
+  if (!row) row = { name: title, type: 0, count: 0, is_pri: 0 };
+  row = Object.assign({}, row, { listid: listid, name: title, type: 0 });
+  memoCloudPlaylistRow(row);
+  hostLog('playlist.create listid=' + listid + ' ok');
+  return CLOUD_PLAYLIST_ID_BASE + listid;
+}
+
+async function playlistUpdate(params) {
+  const creds = requireCloudActionLogin('编辑歌单');
+  const p = asMap(params);
+  const pid = toInt(p.id, 0);
+  if (pid <= 0) throw makeErr('无效的歌单 ID');
+  const hasName = p.name !== undefined && p.name !== null;
+  const hasDesc = p.description !== undefined && p.description !== null;
+  if (!hasName && !hasDesc) return { ok: true };
+  const target = await resolveOwnedCloudPlaylist(creds, pid, '编辑歌单');
+  const row = target.row;
+  const isDef = toInt(row.is_def, toInt(row.isDef, 0));
+  if (isDef === 1 || isDef === 2) throw makeErr('系统歌单无法编辑');
+  if (toInt(row.type, 0) !== 0) throw makeErr('只能编辑自建歌单');
+  const newName = hasName ? clean(stripHtml(toStr(p.name))) : clean(toStr(row.name, ''));
+  if (hasName && !newName) throw makeErr('歌单名称不能为空');
+  const newIntro = hasDesc ? toStr(p.description).trim() : toStr(row.intro, '');
+  const cipher = cloudTokenCipher(creds.token);
+  const body = {
+    userid: creds.userId,
+    listid: target.listid,
+    total_ver: toInt(target.snap.totalVer, 0),
+    type: 0,
+    sort: toInt(row.sort, 0),
+    tags: toStr(row.tags, ''),
+    intro: newIntro,
+    is_pri: toInt(row.is_pri, toInt(row.isPri, 0)) === 1 ? 1 : 0,
+    enckey: cipher.enckey,
+    encstr: cipher.encstr,
+  };
+  if (hasName) body.name = newName;
+  await cloudPost('/cloudlist.service/v4/modify_list', body, creds, '编辑歌单');
+  const nextRow = Object.assign({}, row, {
+    listid: target.listid,
+    intro: newIntro,
+    name: hasName ? newName : toStr(row.name, ''),
+  });
+  memoCloudPlaylistRow(nextRow);
+  hostLog('playlist.update listid=' + target.listid + ' ok');
+  return { ok: true };
+}
+
+async function playlistDelete(id) {
+  const creds = requireCloudActionLogin('删除歌单');
+  const target = await resolveOwnedCloudPlaylist(creds, id, '删除歌单');
+  const row = target.row;
+  const isDef = toInt(row.is_def, toInt(row.isDef, 0));
+  if (isDef === 1 || isDef === 2) throw makeErr('系统歌单无法删除');
+  const kind = toInt(row.type, 0) === 1 ? 1 : 0;
+  await cloudPost('/cloudlist.service/v3/delete_list', {
+    userid: creds.userId,
+    token: creds.token,
+    listid: target.listid,
+    total_ver: toInt(target.snap.totalVer, 0),
+    type: kind,
+  }, creds, kind === 1 ? '取消收藏歌单' : '删除歌单');
+  delete cloudPlaylistMemo[String(target.listid)];
+  hostLog('playlist.delete listid=' + target.listid + ' type=' + kind + ' ok');
+  return { ok: true };
+}
+
+async function playlistSubscribe(params) {
+  const creds = requireCloudActionLogin('收藏或取消收藏歌单');
+  const p = asMap(params);
+  const pid = toInt(p.id, 0);
+  if (pid <= 0) throw makeErr('无效的歌单 ID');
+  const sub = toInt(p.t, 0) === 1 || p.t === true;
+  const snap = await fetchCloudPlaylists(creds);
+  if (!sub) {
+    let row = null;
+    if (pid >= CLOUD_PLAYLIST_ID_BASE) {
+      const listid = pid - CLOUD_PLAYLIST_ID_BASE;
+      row = findCloudPlaylistRow(snap.rows, listid) || cloudPlaylistMemo[String(listid)] || null;
+    } else {
+      let info = null;
+      try { info = await fetchSpecialInfo(pid); } catch (_) {}
+      const gid = info ? cloudPlaylistGid(info) : '';
+      const suid = info ? toInt(info.suid, toInt(info.userid, toInt(info.uid, 0))) : 0;
+      const slid = info ? toInt(info.slid, toInt(info.listid, 0)) : 0;
+      for (let i = 0; i < snap.rows.length; i++) {
+        const r = asMap(snap.rows[i]);
+        if (toInt(r.type, 0) !== 1) continue;
+        const rgid = cloudPlaylistGid(r);
+        if (gid && rgid && gid === rgid) { row = r; break; }
+        if (!gid && suid > 0 && slid > 0 &&
+            toInt(r.list_create_userid, toInt(r.create_userid, 0)) === suid &&
+            toInt(r.list_create_listid, toInt(r.create_listid, 0)) === slid) {
+          row = r;
+          break;
+        }
+      }
+    }
+    if (!row) throw makeErr('未找到对应的收藏歌单，可能已取消收藏');
+    const listid = cloudPlaylistListId(row);
+    if (toInt(row.type, 0) !== 1) throw makeErr('该歌单不是收藏歌单，无法取消收藏');
+    await cloudPost('/cloudlist.service/v3/delete_list', {
+      userid: creds.userId,
+      token: creds.token,
+      listid: listid,
+      total_ver: toInt(snap.totalVer, 0),
+      type: 1,
+    }, creds, '取消收藏歌单');
+    delete cloudPlaylistMemo[String(listid)];
+    hostLog('playlist.subscribe listid=' + listid + ' subscribe=0 ok');
+    return { ok: true };
+  }
+  if (pid >= CLOUD_PLAYLIST_ID_BASE) {
+    const listid = pid - CLOUD_PLAYLIST_ID_BASE;
+    const row = findCloudPlaylistRow(snap.rows, listid) || cloudPlaylistMemo[String(listid)] || null;
+    if (row && toInt(row.type, 0) === 1) {
+      hostLog('playlist.subscribe listid=' + listid + ' already=1');
+      return { ok: true };
+    }
+    throw makeErr('该歌单已在账号歌单中，无法重复收藏');
+  }
+  const infoRaw = await fetchSpecialInfo(pid);
+  const info = asMap(infoRaw);
+  const gid = cloudPlaylistGid(info);
+  const suid = toInt(info.suid, toInt(info.userid, toInt(info.uid, 0)));
+  const slid = toInt(info.slid, toInt(info.listid, 0));
+  if (!gid && (!suid || !slid)) throw makeErr('该歌单缺少可收藏的来源信息');
+  let existing = null;
+  for (let i = 0; i < snap.rows.length; i++) {
+    const r = asMap(snap.rows[i]);
+    if (toInt(r.type, 0) !== 1) continue;
+    const rgid = cloudPlaylistGid(r);
+    if (gid && rgid && gid === rgid) { existing = r; break; }
+    if (!gid && suid > 0 && slid > 0 &&
+        toInt(r.list_create_userid, toInt(r.create_userid, 0)) === suid &&
+        toInt(r.list_create_listid, toInt(r.create_listid, 0)) === slid) {
+      existing = r;
+      break;
+    }
+  }
+  if (existing) {
+    hostLog('playlist.subscribe listid=' + cloudPlaylistListId(existing) + ' already=1');
+    return { ok: true };
+  }
+  const title = clean(stripHtml(toStr(info.specialname, toStr(info.special_name, toStr(info.name, '收藏歌单'))))) || '收藏歌单';
+  const now = Math.floor(Date.now() / 1000);
+  const j = await cloudPost('/cloudlist.service/v5/add_list', {
+    userid: creds.userId,
+    token: creds.token,
+    total_ver: 0,
+    name: title,
+    type: 1,
+    source: 1,
+    is_pri: 0,
+    list_create_userid: suid,
+    list_create_listid: gid ? 0 : slid,
+    list_create_gid: gid,
+    from_shupinmv: 0,
+  }, creds, '收藏歌单', { last_time: now, last_area: 'gztx' });
+  const added = findCloudAddedRow(j, { name: title, type: 1 });
+  if (added && cloudPlaylistListId(added) > 0) {
+    memoCloudPlaylistRow(Object.assign({}, added, { name: title, type: 1 }));
+  }
+  hostLog('playlist.subscribe subscribe=1 ok');
+  return { ok: true };
+}
+
+async function resolveWritableTrack(id) {
+  const tid = toInt(id, 0);
+  if (tid <= 0) throw makeErr('无效的曲目 ID');
+  let e = getCache(tid);
+  let hash = e ? firstHash(e.hash, e.hqHash, e.sqHash, e.superHash) : '';
+  if (!e || !hash) {
+    let lookup = getLookup(tid);
+    if (!lookup) {
+      try {
+        lookup = await rebuildLookup(tid);
+        e = getCache(tid) || e;
+      } catch (err) {
+        throw makeErr('未找到歌曲信息（ID ' + tid + '，' + cleanMsg(err) + '）');
+      }
+    }
+    hash = e ? firstHash(e.hash, e.hqHash, e.sqHash, e.superHash) : '';
+    if (!e || !hash) {
+      const lookupHash = lookup && lookup.hash ? lookup.hash : hash;
+      if (lookupHash) {
+        try {
+          const r = await fetchSongInfo(lookupHash);
+          if (r && r.ok && r.data) {
+            const enriched = enrichFromSongInfo(Object.assign({ id: tid, hash: lookupHash, durationMs: lookup ? lookup.durationMs : 0 }, e || {}), r.data);
+            rememberEntry(enriched);
+            flushCache();
+            e = getCache(tid) || enriched;
+            hash = firstHash(e.hash, e.hqHash, e.sqHash, e.superHash);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+  if (!e || !hash) throw makeErr('未找到歌曲可用音源信息，无法写入歌单，ID ' + tid);
+  return e;
+}
+
+function cloudTrackAddWire(entry) {
+  const e = asMap(entry);
+  const id = toInt(e.id, 0);
+  const name = clean(stripHtml(toStr(e.name, ''))) || ('酷狗曲目' + id);
+  const artist = clean(stripHtml(toStr(e.artistName, '')));
+  const displayName = artist ? (artist + ' - ' + name) : name;
+  return {
+    number: 1,
+    name: displayName,
+    hash: firstHash(e.hash, e.hqHash, e.sqHash, e.superHash),
+    size: 0,
+    sort: 0,
+    timelen: toInt(e.durationMs, 0),
+    bitrate: 0,
+    album_id: toInt(e.albumId, 0),
+    mixsongid: id,
+  };
+}
+
+async function cloudAddTracks(creds, listid, entries, label) {
+  const data = [];
+  for (let i = 0; i < entries.length; i++) {
+    const wire = cloudTrackAddWire(entries[i]);
+    if (!wire.hash) throw makeErr((label || '添加歌曲') + '失败：曲目缺少音源 hash');
+    data.push(wire);
+  }
+  if (!data.length) throw makeErr((label || '添加歌曲') + '失败：缺少歌曲');
+  const now = Math.floor(Date.now() / 1000);
+  await cloudPost('/cloudlist.service/v6/add_song', {
+    userid: creds.userId,
+    token: creds.token,
+    listid: listid,
+    list_ver: 0,
+    type: 0,
+    slow_upload: 1,
+    scene: 'false;null',
+    data: data,
+  }, creds, label || '添加歌曲', { last_time: now, last_area: 'gztx' });
+}
+
+async function cloudDeleteFileIds(creds, listid, fileids, label) {
+  const data = [];
+  const seen = {};
+  for (let i = 0; i < fileids.length; i++) {
+    const fid = toInt(fileids[i], 0);
+    if (fid > 0 && !seen[String(fid)]) {
+      seen[String(fid)] = true;
+      data.push({ fileid: fid });
+    }
+  }
+  if (!data.length) throw makeErr((label || '移除歌曲') + '失败：缺少可删除的曲目 ID');
+  await cloudPost('/cloudlist.service/v4/delete_songs', {
+    listid: listid,
+    userid: creds.userId,
+    token: creds.token,
+    type: 0,
+    list_ver: 0,
+    data: data,
+  }, creds, label || '移除歌曲');
+}
+
+async function playlistModifyTracks(params) {
+  const creds = requireCloudActionLogin('管理歌单曲目');
+  const p = asMap(params);
+  const pid = toInt(p.pid, toInt(p.id, 0));
+  if (pid <= 0) throw makeErr('无效的歌单 ID');
+  if (pid < CLOUD_PLAYLIST_ID_BASE) throw makeErr('只能管理当前酷狗账号的云歌单曲目');
+  const listid = pid - CLOUD_PLAYLIST_ID_BASE;
+  if (listid <= 0) throw makeErr('无效的歌单 ID');
+  const ids = parseIdList(p.ids);
+  const add = p.add === true || p.add === 1 || p.add === '1' || p.add === 'true';
+  if (!ids.length) return { ok: true };
+  if (add) {
+    const entries = [];
+    for (let i = 0; i < ids.length; i++) {
+      try {
+        entries.push(await resolveWritableTrack(ids[i]));
+      } catch (e) {
+        throw makeErr('添加歌曲失败：' + cleanMsg(e));
+      }
+    }
+    await cloudAddTracks(creds, listid, entries, '添加歌曲');
+    hostLog('playlist.tracks listid=' + listid + ' add=1 count=' + ids.length + ' ok');
+    return { ok: true };
+  }
+  const env = await fetchCloudTracksByListId(creds, listid, 0, '获取歌单曲目');
+  const rows = env.rows;
+  const identities = [];
+  for (let i = 0; i < rows.length; i++) {
+    const ident = cloudTrackIdentity(rows[i]);
+    if (ident) identities.push(ident);
+  }
+  const cachedHashById = {};
+  for (let i = 0; i < ids.length; i++) {
+    const c = getCache(ids[i]);
+    if (c) {
+      const h = firstHash(c.hash, c.hqHash, c.sqHash, c.superHash);
+      if (h) cachedHashById[String(ids[i])] = h;
+    }
+  }
+  const used = {};
+  const fileids = [];
+  for (let i = 0; i < ids.length; i++) {
+    const tid = ids[i];
+    const hash = cachedHashById[String(tid)] || '';
+    let matched = -1;
+    for (let j = 0; j < identities.length; j++) {
+      if (used[String(j)]) continue;
+      if (identities[j].id === tid || (hash && identities[j].hash === hash)) {
+        matched = j;
+        break;
+      }
+    }
+    if (matched < 0) throw makeErr('从歌单移除歌曲失败：歌单中未找到曲目 ID ' + tid);
+    if (!identities[matched].fileid) throw makeErr('从歌单移除歌曲失败：曲目 ID ' + tid + ' 缺少歌单曲目 ID（fileid）');
+    used[String(matched)] = true;
+    fileids.push(identities[matched].fileid);
+  }
+  await cloudDeleteFileIds(creds, listid, fileids, '从歌单移除歌曲');
+  hostLog('playlist.tracks listid=' + listid + ' add=0 count=' + fileids.length + ' ok');
+  return { ok: true };
+}
+
+async function playlistReorder(params) {
+  const creds = requireCloudActionLogin('调整歌单顺序');
+  const p = asMap(params);
+  const pid = toInt(p.pid, toInt(p.id, 0));
+  if (pid <= 0) throw makeErr('无效的歌单 ID');
+  if (pid < CLOUD_PLAYLIST_ID_BASE) throw makeErr('只能调整当前酷狗账号的云歌单曲目顺序');
+  const listid = pid - CLOUD_PLAYLIST_ID_BASE;
+  if (listid <= 0) throw makeErr('无效的歌单 ID');
+  const ids = parseIdList(p.ids);
+  if (!ids.length) throw makeErr('缺少曲目顺序，无法保存排序');
+  const target = await resolveOwnedCloudPlaylist(creds, pid, '调整歌单顺序');
+  if (toInt(target.row.type, 0) !== 0) throw makeErr('只能调整自建歌单的曲目顺序');
+  const env = await fetchCloudTracksByListId(creds, listid, 0, '获取歌单曲目');
+  const rows = env.rows;
+  const identities = [];
+  for (let i = 0; i < rows.length; i++) {
+    const ident = cloudTrackIdentity(rows[i]);
+    if (ident) identities.push(ident);
+  }
+  if (!identities.length) throw makeErr('歌单中没有可排序的曲目');
+  const used = {};
+  const orderIndexes = [];
+  for (let i = 0; i < ids.length; i++) {
+    const tid = ids[i];
+    const hash = (function () {
+      const c = getCache(tid);
+      return c ? firstHash(c.hash, c.hqHash, c.sqHash, c.superHash) : '';
+    })();
+    let matched = -1;
+    for (let j = 0; j < identities.length; j++) {
+      if (used[String(j)]) continue;
+      if (identities[j].id === tid || (hash && identities[j].hash === hash)) {
+        matched = j;
+        break;
+      }
+    }
+    if (matched < 0) throw makeErr('保存排序失败：歌单中未找到曲目 ID ' + tid);
+    if (!identities[matched].fileid) throw makeErr('保存排序失败：曲目 ID ' + tid + ' 缺少歌单曲目 ID（fileid）');
+    used[String(matched)] = true;
+    orderIndexes.push(matched);
+  }
+  for (let i = 0; i < identities.length; i++) {
+    if (!used[String(i)]) orderIndexes.push(i);
+  }
+  const dataMap = {};
+  let sortValue = 1;
+  for (let i = 0; i < orderIndexes.length; i++) {
+    const ident = identities[orderIndexes[i]];
+    if (!ident.fileid) continue;
+    dataMap[String(ident.fileid)] = sortValue++;
+  }
+  if (!Object.keys(dataMap).length) throw makeErr('保存排序失败：曲目缺少歌单曲目 ID（fileid）');
+  await cloudPost('/cloudlist.service/v3/modify_song_sort', {
+    userid: creds.userId,
+    token: creds.token,
+    listid: listid,
+    list_ver: 0,
+    type: 0,
+    data: dataMap,
+  }, creds, '调整歌单顺序');
+  hostLog('playlist.reorder listid=' + listid + ' count=' + Object.keys(dataMap).length + ' ok');
+  return { ok: true };
+}
+
+function findFavoriteCloudRow(rows) {
+  const list = asList(rows);
+  for (let i = 0; i < list.length; i++) {
+    const r = asMap(list[i]);
+    if (isCollectionAlbumRow(r)) continue;
+    if (toInt(r.is_def, toInt(r.isDef, 0)) === 2) return r;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const r = asMap(list[i]);
+    if (isCollectionAlbumRow(r)) continue;
+    if (clean(toStr(r.name, '')) === '我喜欢') return r;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const r = asMap(list[i]);
+    if (isCollectionAlbumRow(r)) continue;
+    if (toInt(r.type, 0) === 0 && cloudPlaylistListId(r) === 2) return r;
+  }
+  return null;
+}
+
+async function resolveFavoriteList(creds) {
+  const snap = await fetchCloudPlaylists(creds);
+  const row = findFavoriteCloudRow(snap.rows);
+  if (!row) throw makeErr('未找到酷狗「我喜欢」歌单，无法收藏或取消收藏歌曲');
+  return { row: row, listid: cloudPlaylistListId(row), snap: snap };
+}
+
+async function likeSet(params) {
+  const creds = requireCloudActionLogin('收藏歌曲');
+  const p = asMap(params);
+  const id = toInt(p.id, 0);
+  if (id <= 0) throw makeErr('无效的歌曲 ID');
+  const liked = p.like === true || p.like === 1 || p.like === '1' || p.like === 'true';
+  const fav = await resolveFavoriteList(creds);
+  const env = await fetchCloudTracksByListId(creds, fav.listid, 0, '获取我喜欢歌单');
+  if (liked) {
+    let entry;
+    try {
+      entry = await resolveWritableTrack(id);
+    } catch (e) {
+      throw makeErr('收藏歌曲失败：' + cleanMsg(e));
+    }
+    const entryHash = firstHash(entry.hash, entry.hqHash, entry.sqHash, entry.superHash);
+    for (let i = 0; i < env.rows.length; i++) {
+      const ident = cloudTrackIdentity(env.rows[i]);
+      if (ident && (ident.id === id || (entryHash && ident.hash === entryHash))) {
+        hostLog('like.set id=' + id + ' unchanged=1');
+        return { ok: true };
+      }
+    }
+    await cloudAddTracks(creds, fav.listid, [entry], '收藏歌曲');
+    hostLog('like.set id=' + id + ' liked=1 ok');
+    return { ok: true };
+  }
+  const cached = getCache(id);
+  const cachedHash = cached ? firstHash(cached.hash, cached.hqHash, cached.sqHash, cached.superHash) : '';
+  let matched = null;
+  for (let i = 0; i < env.rows.length; i++) {
+    const ident = cloudTrackIdentity(env.rows[i]);
+    if (ident && (ident.id === id || (cachedHash && ident.hash === cachedHash))) {
+      matched = ident;
+      break;
+    }
+  }
+  if (!matched) throw makeErr('取消收藏失败：该歌曲不在「我喜欢」歌单中');
+  if (!matched.fileid) throw makeErr('取消收藏失败：该歌曲缺少歌单曲目 ID（fileid）');
+  await cloudDeleteFileIds(creds, fav.listid, [matched.fileid], '取消收藏歌曲');
+  hostLog('like.set id=' + id + ' liked=0 ok');
+  return { ok: true };
+}
+
+async function userCloudPlaylists(uid, limit, offset) {
+  const creds = currentAuthCreds();
+  if (!creds) return [];
+  const uidNum = toInt(uid, 0);
+  if (uidNum > 0 && uidNum !== creds.userId) throw makeErr('酷狗插件仅支持读取当前登录账号的歌单');
+  const snap = await fetchCloudPlaylists(creds);
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < snap.rows.length; i++) {
+    const dto = mapCloudPlaylistDto(snap.rows[i], creds);
+    if (!dto || seen[String(dto.id)]) continue;
+    seen[String(dto.id)] = true;
+    out.push(dto);
+  }
+  return pagedSlice(out, limit, offset);
+}
+
+async function userLikedIds(uid) {
+  const creds = currentAuthCreds();
+  if (!creds) return [];
+  const uidNum = toInt(uid, 0);
+  if (uidNum > 0 && uidNum !== creds.userId) return [];
+  let snap;
+  try {
+    snap = await fetchCloudPlaylists(creds);
+  } catch (e) {
+    throw makeErr('获取我喜欢歌曲失败：' + cleanMsg(e));
+  }
+  const row = findFavoriteCloudRow(snap.rows);
+  if (!row) return [];
+  const listid = cloudPlaylistListId(row);
+  if (listid <= 0) return [];
+  const env = await fetchCloudTracksByListId(creds, listid, 0, '获取我喜欢歌单');
+  const dtos = mapCloudTrackRowsToDtos(env.rows, cloudPlaylistCover(row));
+  flushCache();
+  const ids = [];
+  const seen = {};
+  for (let i = 0; i < dtos.length; i++) {
+    const id = toInt(dtos[i].id, 0);
+    if (id > 0 && !seen[String(id)]) {
+      seen[String(id)] = true;
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+async function cloudPlaylistDetail(id) {
+  const creds = requireCloudActionLogin('查看账号歌单');
+  const pid = toInt(id, 0);
+  const listid = pid - CLOUD_PLAYLIST_ID_BASE;
+  if (listid <= 0) throw makeErr('无效的歌单 ID');
+  let snap = null;
+  let row = null;
+  try {
+    snap = await fetchCloudPlaylists(creds);
+    row = findCloudPlaylistRow(snap.rows, listid);
+  } catch (e) {
+    if (!cloudPlaylistMemo[String(listid)]) throw e;
+  }
+  if (!row) row = cloudPlaylistMemo[String(listid)] || null;
+  if (!row) throw makeErr('未找到对应歌单（可能已删除或尚未同步），请刷新歌单列表后重试');
+  const listType = toInt(row.type, 0);
+  const isPri = toInt(row.is_pri, toInt(row.isPri, 0)) === 1;
+  const gid = cloudPlaylistGid(row);
+  let env = null;
+  let lastErr = null;
+  if (gid && !isPri) {
+    try {
+      env = await fetchCloudTracksByGid(creds, gid, '获取歌单曲目');
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  const rowCount = toInt(row.count, 0);
+  const needFallback = !env || (env.rows.length === 0 && env.total === 0 && rowCount > 0);
+  if (needFallback) {
+    try {
+      env = await fetchCloudTracksByListId(creds, listid, listType === 1 ? 1 : 0, '获取歌单曲目');
+      lastErr = null;
+    } catch (e) {
+      env = null;
+      lastErr = e;
+    }
+  }
+  if (!env) {
+    if (lastErr) throw lastErr;
+    throw makeErr('获取歌单曲目失败');
+  }
+  const cover = cloudPlaylistCover(row);
+  const tracks = mapCloudTrackRowsToDtos(env.rows, cover);
+  flushCache();
+  const info = mapCloudPlaylistDto(row, creds) || {
+    id: pid,
+    name: clean(toStr(row.name, '未命名歌单')) || '未命名歌单',
+    coverUrl: cover,
+    trackCount: rowCount,
+    creatorName: creds.nickname || '酷狗音乐',
+    subscribed: listType === 1,
+  };
+  info.id = pid;
+  info.trackCount = Math.max(info.trackCount || 0, env.total || 0, tracks.length);
+  return { info: info, tracks: tracks };
+}
+
+async function cloudPlaylistTracksWindow(pid, offset, limit) {
+  const detail = await cloudPlaylistDetail(pid);
+  const off = Math.max(0, toInt(offset, 0));
+  const lim = clampLimit(limit, 100);
+  const items = detail.tracks.slice(off, off + lim);
+  return pageResult(items, detail.tracks.length, off, lim);
+}
+
 function parseUserBirthdayMs(v) {
   if (v === undefined || v === null) return 0;
   if (typeof v === 'string' && !clean(v)) return 0;
@@ -4324,7 +5714,7 @@ async function dispatch(method, params) {
     }
     case 'playlist.tracks': {
       if (Array.isArray(p.ids) || Array.isArray(p.add) || p.add !== undefined || p.ids !== undefined) {
-        throw makeErr('酷狗音乐插件歌单为只读：不支持添加、移除或重排歌单曲目');
+        return await playlistModifyTracks(p);
       }
       const pid = toInt(p.pid !== undefined ? p.pid : p.id);
       return await fetchPlaylistWindowById(pid, i('offset'), i('limit', 30));
@@ -4332,16 +5722,21 @@ async function dispatch(method, params) {
     case 'playlist.hot':
       return await hotPlaylists(i('offset'), i('limit', 30));
     case 'playlist.user':
+      return await userCloudPlaylists(i('uid'), i('limit', 100), i('offset', 0));
     case 'playlist.likedIds':
-      return [];
+      return await userLikedIds(i('uid'));
     case 'playlist.create':
+      return await playlistCreate(s('name'));
     case 'playlist.subscribe':
+      return await playlistSubscribe(p);
     case 'playlist.update':
+      return await playlistUpdate(p);
     case 'playlist.delete':
+      return await playlistDelete(i('id'));
     case 'playlist.reorder':
-      throw makeErr('酷狗音乐插件歌单为只读：不支持新建、收藏、编辑、删除或排序歌单');
+      return await playlistReorder(p);
     case 'like.set':
-      throw makeErr('酷狗音乐插件歌单为只读：不支持收藏或取消收藏歌曲');
+      return await likeSet(p);
 
     // ---- 推荐 ----
     case 'recommend.playlists':

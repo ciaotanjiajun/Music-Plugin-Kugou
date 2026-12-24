@@ -1,7 +1,7 @@
 name: Publish KuGou plugin
 
 # 触发说明：推送 main 且改动 plugins/kugou/plugin.js 或本工作流时自动发布，也可手动触发；
-# 发布版本取 plugin.js 的 @version，当前 main 为测试版 2026.12.24.8（Pre-release，Cookie 登录校验修复验收）；
+# 发布版本取 plugin.js 的 @version，当前 main 为测试版 2026.12.24.9（Pre-release，扫码登录与歌单写入修复验收）；
 # 正式版 2026.12.24 保留，下一正式版按实际发布日期发布，禁止未来日期版本。
 on:
   push:
@@ -67,8 +67,12 @@ jobs:
           else
             pre=()
             if [ "$pre_flag" = "true" ]; then pre+=(--prerelease); fi
+            notes="自动发布自 main@${GITHUB_SHA}。SHA256: \`$sha\`"
+            if [ "${{ steps.ver.outputs.version }}" = "2026.12.24.9" ]; then
+              notes="${notes}"$'\n\n'"### 本次更新"$'\n'"- 修复酷狗扫码登录无反应、无提示：二维码链接使用官方 appid=1005 格式，修正 0/1/2/3/4 状态映射，复用创建时的设备参数与 Set-Cookie 会话，状态 4 保存完整登录态并透传校验失败原因。"$'\n'"- 修复歌单只读：接入真实登录态云歌单写入接口，支持新建、收藏 / 取消收藏、编辑、删除、排序、添加 / 移除曲目与喜欢 / 取消喜欢歌曲，接口失败返回明确错误。"
+            fi
             gh release create "$tag" kugou.js \
               --title "酷狗音乐插件 ${{ steps.ver.outputs.version }}" \
               "${pre[@]}" \
-              --notes "自动发布自 main@${GITHUB_SHA}。SHA256: \`$sha\`"
+              --notes "$notes"
           fi
