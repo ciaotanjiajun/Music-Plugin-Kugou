@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.6
+ * @version 2026.12.24.7
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
- * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user
+ * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.6';
+const PLUGIN_VERSION = '2026.12.24.7';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -30,6 +30,7 @@ const KG_RSA_LITE_MODULUS = 'C40A2D0DA76511F3BB1CC2BBD3AFBD8BEA83B4D6B05B6C13EB8
 const KG_ACCOUNT_CLIENTVER = '20489';
 const KG_LITE_APPID = '3116';
 const KG_LITE_CLIENTVER = '10597';
+const KG_CONCEPT_CLIENTVER = '11440';
 const KG_USER_RECENT_MAX = 30;
 const CHART_ID_BASE = 900000000;
 const STREAM_HEADERS = { 'User-Agent': UA, 'Referer': 'https://www.kugou.com/' };
@@ -3377,13 +3378,460 @@ function emptyUserDetail() {
     signature: '',
     follows: 0,
     followeds: 0,
-    eventCount: 0,
     listenSongs: 0,
     birthdayMs: 0,
     province: 0,
     city: 0,
     recentSongs: [],
   };
+}
+
+// ---------------- 账号关系 / 收藏 | 概念版网关 ----------------
+function requireKugouLogin(action) {
+  const creds = currentAuthCreds();
+  if (!creds) throw makeErr('查看酷狗' + action + '需要先登录');
+  return creds;
+}
+
+function accountDeviceMid(creds) {
+  return hexToDecimalString(md5Hex('kugou-account-mid-' + String(creds && creds.userId ? creds.userId : 0)));
+}
+
+function conceptGatewaySignature(params, body) {
+  const keys = Object.keys(params).filter(function (k) { return k !== 'signature'; }).sort();
+  let joined = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    joined += k + '=' + gatewayValueText(params[k]);
+  }
+  return md5Hex(CONCEPT_SIGN_SALT + joined + toStr(body) + CONCEPT_SIGN_SALT);
+}
+
+function relationErrorText(code, errText, loginHint) {
+  let out = errText ? '：' + errText : '';
+  if (code) out += '（错误码 ' + code + '）';
+  if (loginHint && (code === 20017 || code === 20018)) out += '（登录状态已失效，请重新登录）';
+  return out;
+}
+
+async function conceptGatewayRequest(method, path, params, bodyObj, extraHeaders, label, creds) {
+  const now = Math.floor(Date.now() / 1000);
+  const c = creds || currentAuthCreds();
+  const mid = c ? accountDeviceMid(c) : '-';
+  const p = Object.assign({
+    dfid: '-',
+    mid: mid,
+    uuid: '-',
+    appid: KG_LITE_APPID,
+    clientver: KG_CONCEPT_CLIENTVER,
+    clienttime: now,
+  }, asMap(params));
+  const body = bodyObj === undefined ? '' : (typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj));
+  p.signature = conceptGatewaySignature(p, body);
+  const qs = [];
+  for (const k in p) {
+    if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
+    qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(gatewayValueText(p[k])));
+  }
+  const url = 'https://gateway.kugou.com' + path + (path.indexOf('?') >= 0 ? '&' : '?') + qs.join('&');
+  const headers = {
+    'User-Agent': CONCEPT_UA,
+    'dfid': '-',
+    'clienttime': String(now),
+    'mid': mid,
+    'kg-rc': '1',
+    'kg-thash': '5d816a0',
+    'kg-rec': '1',
+    'KG-RFB': '0',
+    'KG-TID': '700',
+  };
+  const extra = asMap(extraHeaders);
+  for (const k in extra) {
+    if (extra[k] !== undefined && extra[k] !== null) headers[k] = String(extra[k]);
+  }
+  if (bodyObj !== undefined) headers['Content-Type'] = 'application/json';
+  const resp = await rawRequest(url, {
+    method: method || 'GET',
+    noCookie: true,
+    headers: headers,
+    body: bodyObj === undefined ? undefined : body,
+    userAgent: CONCEPT_UA,
+  });
+  const status = toInt(resp.status, 0);
+  const text = toStr(resp.body).replace(/^\ufeff/, '');
+  let j = null;
+  if (status >= 200 && status < 300) {
+    try {
+      j = JSON.parse(text);
+    } catch (_) {
+      throw makeErr((label || '酷狗账号接口') + '返回异常（非 JSON 数据）');
+    }
+  }
+  const errText = j ? clean(toStr(j.errmsg, toStr(j.error_msg, toStr(j.error, toStr(j.message, toStr(j.msg, '')))))) : '';
+  if (status < 200 || status >= 300) {
+    throw makeErr((label || '酷狗账号接口') + '请求失败（HTTP ' + status + '）' + (errText ? '：' + errText : ''));
+  }
+  const st = j && j.status !== undefined && j.status !== null ? toInt(j.status, 0) : 1;
+  const code = toInt(j && j.error_code, 0) || toInt(j && j.errcode, 0);
+  if (st !== 1 || code !== 0) {
+    throw makeErr((label || '酷狗账号接口') + '返回异常' + relationErrorText(code, errText, true));
+  }
+  return asMap(j);
+}
+
+function firstFiniteInt(values) {
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' && !clean(v)) continue;
+    const n = Number(v);
+    if (isFinite(n)) return Math.floor(n);
+  }
+  return null;
+}
+
+function firstText(values) {
+  for (let i = 0; i < values.length; i++) {
+    const s = clean(stripHtml(toStr(values[i], '')));
+    if (s) return s;
+  }
+  return '';
+}
+
+function pickFollowField(m, ext, keys) {
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (m[k] !== undefined && m[k] !== null && clean(toStr(m[k], '')) !== '') return m[k];
+    if (ext && ext[k] !== undefined && ext[k] !== null && clean(toStr(ext[k], '')) !== '') return ext[k];
+  }
+  return undefined;
+}
+
+function parseSocialListEnvelope(j, label) {
+  const raw = j && j.data;
+  if (Array.isArray(raw)) return { rows: raw, total: raw.length };
+  const d = asMap(raw);
+  let rows = null;
+  if (Array.isArray(d.lists)) rows = d.lists;
+  else if (Array.isArray(d.list)) rows = d.list;
+  else if (Array.isArray(d.info)) rows = d.info;
+  else if (Array.isArray(d.data)) rows = d.data;
+  if (!rows) {
+    const totalRaw = firstFiniteInt([d.total, d.count, d.total_count]);
+    if (totalRaw === 0) rows = [];
+    else throw makeErr(label + '返回结构异常（缺少列表数据）');
+  }
+  const totalRaw = firstFiniteInt([d.total, d.count, d.total_count, d.list_count]);
+  const total = totalRaw === null ? rows.length : Math.max(totalRaw, rows.length);
+  return { rows: rows, total: total };
+}
+
+function followRowIds(raw) {
+  const m = asMap(raw);
+  const ext = asMap(m.ext_params);
+  if (!Object.keys(ext).length) Object.assign(ext, asMap(m.extra));
+  const userId = toInt(pickFollowField(m, ext, ['userid', 'user_id', 'uid', 'target_userid', 'targetUserid']), 0);
+  const singerId = toInt(pickFollowField(m, ext, ['singerid', 'singer_id', 'singerId', 'author_id', 'authorId', 'AuthorID']), 0);
+  const idenType = firstFiniteInt([
+    pickFollowField(m, ext, ['iden_type', 'idenType', 'identity_type']),
+  ]);
+  return { m: m, ext: ext, userId: userId, singerId: singerId, idenType: idenType };
+}
+
+function isFollowArtistRow(raw) {
+  const ids = followRowIds(raw);
+  if (ids.singerId <= 0) return false;
+  if (ids.userId <= 0) return true;
+  return ids.idenType === 1;
+}
+
+function mapFollowUserRow(raw) {
+  const ids = followRowIds(raw);
+  const m = ids.m;
+  const ext = ids.ext;
+  if (ids.userId <= 0) return null;
+  const nickname = firstText([
+    pickFollowField(m, ext, ['nickname', 'nick_name', 'nickName', 'name', 'username']),
+  ]);
+  const avatarUrl = fixImage(toStr(pickFollowField(m, ext, ['pic', 'k_pic', 'imgurl', 'img', 'avatar', 'avatarUrl', 'sizable_avatar']), ''));
+  const signature = firstText([
+    pickFollowField(m, ext, ['source_desc', 'signature', 'intro', 'description']),
+  ]);
+  const follows = firstFiniteInt([
+    pickFollowField(m, ext, ['follows', 'follow_count', 'followCount']),
+  ]);
+  const followeds = firstFiniteInt([
+    pickFollowField(m, ext, ['fans', 'fans_count', 'fanscount', 'followeds', 'followers', 'fansCount']),
+  ]);
+  return {
+    userId: ids.userId,
+    nickname: nickname,
+    avatarUrl: avatarUrl,
+    signature: signature,
+    follows: follows === null ? 0 : follows,
+    followeds: followeds === null ? 0 : followeds,
+  };
+}
+
+function mapFollowArtistRow(raw) {
+  const ids = followRowIds(raw);
+  const m = ids.m;
+  const ext = ids.ext;
+  if (ids.singerId <= 0) return null;
+  const name = firstText([
+    pickFollowField(m, ext, ['nickname', 'singername', 'singer_name', 'singerName', 'author_name', 'authorName', 'name']),
+  ]);
+  const avatarUrl = fixImage(toStr(pickFollowField(m, ext, ['k_pic', 'pic', 'imgurl', 'img', 'avatar', 'sizable_avatar', 'avatarUrl']), ''));
+  const briefDesc = firstText([
+    pickFollowField(m, ext, ['source_desc', 'intro', 'signature', 'description', 'brief_desc']),
+  ]);
+  const albumCount = firstFiniteInt([pickFollowField(m, ext, ['album_count', 'albumcount', 'albumCount'])]);
+  const mvCount = firstFiniteInt([pickFollowField(m, ext, ['mv_count', 'mvcount', 'mvCount', 'video_count'])]);
+  return {
+    id: ids.singerId,
+    name: name || ('酷狗歌手' + ids.singerId),
+    avatarUrl: avatarUrl,
+    briefDesc: briefDesc,
+    albumCount: albumCount === null ? 0 : albumCount,
+    mvCount: mvCount === null ? 0 : mvCount,
+  };
+}
+
+async function fetchKugouFollowsSnapshot(creds) {
+  const now = Math.floor(Date.now() / 1000);
+  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, token: creds.token }), KG_RSA_LITE_MODULUS);
+  const body = {
+    merge: 2,
+    need_iden_type: 1,
+    ext_params: 'k_pic,jumptype,singerid,score',
+    userid: creds.userId,
+    type: 0,
+    id_type: 0,
+    p: p,
+  };
+  const j = await conceptGatewayRequest('POST', '/v4/follow_list', {
+    plat: '1',
+    userid: creds.userId,
+    token: creds.token,
+  }, body, { 'x-router': 'relationuser.kugou.com' }, '获取酷狗关注列表', creds);
+  const env = parseSocialListEnvelope(j, '获取酷狗关注列表');
+  const users = [];
+  const artists = [];
+  const seenUser = {};
+  const seenArtist = {};
+  for (let i = 0; i < env.rows.length; i++) {
+    const raw = env.rows[i];
+    if (isFollowArtistRow(raw)) {
+      const a = mapFollowArtistRow(raw);
+      if (a && !seenArtist[String(a.id)]) {
+        seenArtist[String(a.id)] = true;
+        artists.push(a);
+      }
+    } else {
+      const u = mapFollowUserRow(raw);
+      if (u && !seenUser[String(u.userId)]) {
+        seenUser[String(u.userId)] = true;
+        users.push(u);
+      }
+    }
+  }
+  return { users: users, artists: artists, total: env.total, rawCount: env.rows.length };
+}
+
+async function fetchKugouFansSnapshot(creds) {
+  const now = Math.floor(Date.now() / 1000);
+  const key = md5Hex(KG_LITE_APPID + CONCEPT_SIGN_SALT + KG_CONCEPT_CLIENTVER + now);
+  const p = kugouRsaRawHex(JSON.stringify({ clienttime: now, token: creds.token }), KG_RSA_LITE_MODULUS);
+  const body = JSON.stringify({
+    userid: creds.userId,
+    dfid: '-',
+    plat: 1,
+    nickimg: 1,
+    appid: Number(KG_LITE_APPID),
+    clientver: Number(KG_CONCEPT_CLIENTVER),
+    mid: accountDeviceMid(creds),
+    clienttime: now,
+    key: key,
+    p: p,
+  });
+  const resp = await rawRequest('https://relationuser.kugou.com/v2/fans_list?dfid=-', {
+    method: 'POST',
+    noCookie: true,
+    userAgent: CONCEPT_UA,
+    headers: {
+      'Accept': '*/*',
+      'Content-Type': 'application/json',
+      'User-Agent': CONCEPT_UA,
+      'KG-THash': '1234abc',
+      'KG-Rec': '1',
+      'KG-RC': '1',
+    },
+    body: body,
+  });
+  const status = toInt(resp.status, 0);
+  const text = toStr(resp.body).replace(/^\ufeff/, '');
+  let j = null;
+  if (status >= 200 && status < 300) {
+    try {
+      j = JSON.parse(text);
+    } catch (_) {
+      throw makeErr('获取酷狗粉丝列表返回异常（非 JSON 数据）');
+    }
+  }
+  const errText = j ? clean(toStr(j.errmsg, toStr(j.error_msg, toStr(j.error, toStr(j.message, toStr(j.msg, '')))))) : '';
+  if (status < 200 || status >= 300) {
+    throw makeErr('获取酷狗粉丝列表请求失败（HTTP ' + status + '）' + (errText ? '：' + errText : ''));
+  }
+  const st = j && j.status !== undefined && j.status !== null ? toInt(j.status, 0) : 1;
+  const code = toInt(j && j.error_code, 0) || toInt(j && j.errcode, 0);
+  if (st !== 1 || code !== 0) {
+    throw makeErr('获取酷狗粉丝列表返回异常' + relationErrorText(code, errText, true));
+  }
+  const env = parseSocialListEnvelope(asMap(j), '获取酷狗粉丝列表');
+  const users = [];
+  const seen = {};
+  for (let i = 0; i < env.rows.length; i++) {
+    const u = mapFollowUserRow(env.rows[i]);
+    if (u && !seen[String(u.userId)]) {
+      seen[String(u.userId)] = true;
+      users.push(u);
+    }
+  }
+  return { users: users, total: Math.max(env.total, users.length) };
+}
+
+function pagedSlice(list, limit, offset) {
+  const lim = Math.min(100, Math.max(1, toInt(limit, 30) || 30));
+  const off = Math.max(0, toInt(offset, 0));
+  return asList(list).slice(off, off + lim);
+}
+
+async function userFollows(uid, limit, offset) {
+  const creds = requireKugouLogin('关注列表');
+  if (uid > 0 && uid !== creds.userId) throw makeErr('酷狗插件仅支持查看当前登录账号的关注列表');
+  const snap = await fetchKugouFollowsSnapshot(creds);
+  const out = pagedSlice(snap.users, limit, offset);
+  hostLog('user.follows 返回 ' + out.length + ' 条');
+  return out;
+}
+
+async function userFollowers(uid, limit, offset) {
+  const creds = requireKugouLogin('粉丝列表');
+  if (uid > 0 && uid !== creds.userId) throw makeErr('酷狗插件仅支持查看当前登录账号的粉丝列表');
+  const snap = await fetchKugouFansSnapshot(creds);
+  const out = pagedSlice(snap.users, limit, offset);
+  hostLog('user.followers 返回 ' + out.length + ' 条');
+  return out;
+}
+
+async function userSubscribedArtists(limit, offset) {
+  const creds = requireKugouLogin('关注歌手列表');
+  const snap = await fetchKugouFollowsSnapshot(creds);
+  const out = pagedSlice(snap.artists, limit, offset);
+  hostLog('user.subscribedArtists 返回 ' + out.length + ' 条');
+  return out;
+}
+
+function parseCollectionListEnvelope(j, label) {
+  const d = asMap(j && j.data);
+  let rows = null;
+  if (Array.isArray(d.list)) rows = d.list;
+  else if (Array.isArray(d.lists)) rows = d.lists;
+  else if (Array.isArray(d.info)) rows = d.info;
+  else if (Array.isArray(d.data)) rows = d.data;
+  else if (Array.isArray(j && j.data)) rows = j.data;
+  if (!rows) {
+    const totalRaw = firstFiniteInt([d.total, d.list_count, d.total_count, d.count]);
+    if (totalRaw === 0) rows = [];
+    else throw makeErr(label + '返回结构异常（缺少列表数据）');
+  }
+  const totalRaw = firstFiniteInt([d.total, d.list_count, d.total_count, d.count]);
+  return { rows: rows, total: totalRaw === null ? rows.length : Math.max(totalRaw, rows.length) };
+}
+
+function isCollectionAlbumRow(raw) {
+  const m = asMap(raw);
+  if (firstFiniteInt([m.source]) === 2) return true;
+  return (m.musiclib_id !== undefined && m.musiclib_id !== null && clean(toStr(m.musiclib_id)) !== '' && toInt(m.musiclib_id, 0) > 0) ||
+    (m.musicLibId !== undefined && m.musicLibId !== null && clean(toStr(m.musicLibId)) !== '' && toInt(m.musicLibId, 0) > 0);
+}
+
+function mapSubscribedAlbumRow(raw) {
+  const m = asMap(raw);
+  const nested = asMap(m.album_info || m.albumInfo);
+  const trans = asMap(m.trans_param || m.transParam);
+  const id = toInt(firstText([
+    m.album_id, m.AlbumID, m.albumId, m.musiclib_id, m.musicLibId, m.list_create_listid,
+    nested.album_id, nested.AlbumID, nested.albumId,
+  ]), 0);
+  if (!id) return null;
+  const name = firstText([
+    m.name, m.album_name, m.albumName, m.listname, m.specialname, m.special_name,
+    nested.album_name, nested.name, m.author_name,
+  ]);
+  const coverRaw = firstText([
+    m.sizable_cover, m.pic, m.cover, m.cover_url, m.coverUrl, m.imgurl, m.image, m.Image,
+    nested.sizable_cover, nested.cover, trans.union_cover,
+  ]);
+  const artistName = firstText([
+    m.author_name, m.authorName, m.SingerName, m.singername, m.singer_name,
+    nested.author_name, nested.singer_name, m.list_create_username,
+  ]);
+  const publishRaw = m.publish_time !== undefined ? m.publish_time : (m.publishTime !== undefined ? m.publishTime : (m.publishtime !== undefined ? m.publishtime : (nested.publish_time !== undefined ? nested.publish_time : nested.publishTime)));
+  const publishMs = publishRaw === undefined || publishRaw === null || clean(toStr(publishRaw)) === '' ? 0 : Math.floor(parseDateMs(publishRaw));
+  return {
+    id: id,
+    name: name,
+    coverUrl: fixImage(coverRaw),
+    artistName: artistName,
+    publishTimeMs: isFinite(publishMs) ? publishMs : 0,
+  };
+}
+
+async function fetchKugouSubscribedAlbums(creds) {
+  const pageSize = 100;
+  const rows = [];
+  for (let page = 1; page <= 20; page++) {
+    const j = await conceptGatewayRequest('POST', '/v7/get_all_list', {
+      plat: '1',
+      userid: creds.userId,
+      token: creds.token,
+    }, {
+      userid: creds.userId,
+      token: creds.token,
+      total_ver: 979,
+      type: 2,
+      page: page,
+      pagesize: pageSize,
+    }, { 'x-router': 'cloudlist.service.kugou.com' }, '获取酷狗收藏专辑', creds);
+    const env = parseCollectionListEnvelope(j, '获取酷狗收藏专辑');
+    for (let i = 0; i < env.rows.length; i++) rows.push(env.rows[i]);
+    if (env.rows.length < pageSize || rows.length >= env.total) break;
+  }
+  const albums = [];
+  const seen = {};
+  for (let i = 0; i < rows.length; i++) {
+    if (!isCollectionAlbumRow(rows[i])) continue;
+    const a = mapSubscribedAlbumRow(rows[i]);
+    if (a && !seen[String(a.id)]) {
+      seen[String(a.id)] = true;
+      albums.push(a);
+    }
+  }
+  return albums;
+}
+
+async function userSubscribedAlbums(limit, offset) {
+  const creds = requireKugouLogin('收藏专辑');
+  const albums = await fetchKugouSubscribedAlbums(creds);
+  const out = pagedSlice(albums, limit, offset);
+  hostLog('user.subscribedAlbums 返回 ' + out.length + ' 条');
+  return out;
+}
+
+// 酷狗没有公开稳定的「我的动态」接口：/youth/v3/user/get_dynamic 是刷歌动态流，不是社交动态。
+async function userEvents() {
+  throw makeErr('酷狗插件暂不支持用户动态：未获取到稳定的「我的动态」公开接口');
 }
 
 function parseUserBirthdayMs(v) {
@@ -3508,8 +3956,9 @@ async function fetchKugouGrade(creds) {
   return asMap(j.data);
 }
 
-function buildUserDetail(info, creds, recentSongs) {
+function buildUserDetail(info, creds, recentSongs, socialCounts) {
   const d = asMap(info);
+  const sc = asMap(socialCounts);
   const fallbackUid = creds ? creds.userId : 0;
   const userId = toInt(d.userid, toInt(d.user_id, fallbackUid));
   const nickname = clean(stripHtml(toStr(d.nickname, ''))) ||
@@ -3526,9 +3975,12 @@ function buildUserDetail(info, creds, recentSongs) {
     clean(stripHtml(toStr(d.intro, ''))) ||
     clean(stripHtml(toStr(d.signature, ''))) ||
     clean(stripHtml(toStr(d.usersign, '')));
-  const follows = toInt(d.follows, toInt(d.follow_count, 0));
-  const followeds = toInt(d.fans, toInt(d.fans_count, toInt(d.followers, 0)));
-  const eventCount = toInt(d.event_count, toInt(d.eventCount, toInt(d.event_num, 0)));
+  const profileFollows = firstFiniteInt([d.follows, d.follow_count]);
+  const profileFolloweds = firstFiniteInt([d.fans, d.fans_count, d.followers]);
+  const hasRelationFollows = sc.follows !== undefined && sc.follows !== null && isFinite(Number(sc.follows));
+  const hasRelationFolloweds = sc.followeds !== undefined && sc.followeds !== null && isFinite(Number(sc.followeds));
+  const follows = hasRelationFollows ? Math.max(0, toInt(sc.follows, 0)) : (profileFollows === null ? 0 : Math.max(0, profileFollows));
+  const followeds = hasRelationFolloweds ? Math.max(0, toInt(sc.followeds, 0)) : (profileFolloweds === null ? 0 : Math.max(0, profileFolloweds));
   const listenSongs = toInt(d.listen_songs, toInt(d.listen_song_count, toInt(d.play_count, toInt(d.listen_count, 0))));
   return {
     userId: userId,
@@ -3537,7 +3989,6 @@ function buildUserDetail(info, creds, recentSongs) {
     signature: signature,
     follows: follows,
     followeds: followeds,
-    eventCount: eventCount,
     listenSongs: listenSongs,
     birthdayMs: parseUserBirthdayMs(d.birthday),
     province: toInt(d.province, toInt(d.province_id, 0)),
@@ -3580,7 +4031,20 @@ async function userDetail(limit) {
     hostLog('user.detail 最近播放加载失败，返回空列表：' + cleanMsg(e));
     recentSongs = [];
   }
-  return buildUserDetail(profileOk ? info : {}, creds, recentSongs);
+  const socialCounts = {};
+  try {
+    const followSnap = await fetchKugouFollowsSnapshot(creds);
+    socialCounts.follows = followSnap.users.length;
+  } catch (e) {
+    hostLog('user.detail 关注列表接口失败，沿用资料字段：' + cleanMsg(e));
+  }
+  try {
+    const fansSnap = await fetchKugouFansSnapshot(creds);
+    socialCounts.followeds = fansSnap.total;
+  } catch (e) {
+    hostLog('user.detail 粉丝列表接口失败，沿用资料字段：' + cleanMsg(e));
+  }
+  return buildUserDetail(profileOk ? info : {}, creds, recentSongs, socialCounts);
 }
 
 async function userLevel() {
@@ -3771,6 +4235,16 @@ async function dispatch(method, params) {
       return await userDetail(i('limit', KG_USER_RECENT_MAX));
     case 'user.level':
       return await userLevel();
+    case 'user.follows':
+      return await userFollows(i('uid'), i('limit', 30), i('offset', 0));
+    case 'user.followers':
+      return await userFollowers(i('uid'), i('limit', 30), i('offset', 0));
+    case 'user.subscribedArtists':
+      return await userSubscribedArtists(i('limit', 30), i('offset', 0));
+    case 'user.subscribedAlbums':
+      return await userSubscribedAlbums(i('limit', 30), i('offset', 0));
+    case 'user.events':
+      return await userEvents();
 
     // ---- 评论（只读） ----
     case 'comments.get':

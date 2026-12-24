@@ -25,7 +25,8 @@
 - **评论只读**：`comments.get` 读取公开评论与分页 · 不声明 `comment` 能力 · 发布 / 删除返回只读错误。
 - **艺人 / 专辑**：歌手详情与歌曲分页 · 专辑详情与曲目。
 - **登录**：支持 KuGoo 值或整串 Cookie 登录 · 扫码登录 `auth.qr.create` / `auth.qr.poll` · `auth.cookie.help` 返回单字段引导 · `auth.cookie.export` 导出完整 Cookie · 登录后持久化 Cookie · 登出清理插件内 Cookie · 日志不打印凭证。
-- **账号资料 · 等级 · 最近在听**：声明 `user` 能力 · `user.detail` 返回账号资料与最近播放（20–30 首，按歌曲 ID 去重并保持最近顺序）· `user.level` 返回听歌等级与升级进度 · 资料接口失败时用登录缓存兜底，最近播放失败或无记录返回空列表并记录日志。
+- **账号资料 · 等级 · 最近在听**：声明 `user` 能力 · `user.detail` 返回账号资料与最近播放（20–30 首，按歌曲 ID 去重并保持最近顺序）· `user.level` 返回听歌等级与升级进度 · 关注数 / 粉丝数优先读取真实关系接口快照，资料接口失败时用登录缓存兜底，最近播放失败或无记录返回空列表并记录日志。
+- **账号关系 · 收藏**：声明 `user.follows` · `user.followers` · `user.subscribedArtists` · `user.subscribedAlbums` · 读取当前登录账号的真实关注用户、粉丝、关注歌手与收藏专辑列表，支持 `limit` / `offset` 分页 · 失败、未登录或 Cookie 失效抛明确错误，不返回空数组假装无数据 · 用户动态未找到稳定公开接口，不声明 `user.events`，调用返回明确不支持错误。
 - **状态保护**：保存前裁剪完整缓存与最小索引，状态体积控制在约 1.2 MB 内，避免宿主 2 MB 静默不保存。
 
 ## 支持能力
@@ -46,13 +47,18 @@
 | MV | ✅ | `mv.detail` · 返回公开视频地址与请求头 |
 | 评论 | ✅ 只读 | `comments.get` · 不声明 `comment` · 发布 / 删除返回只读错误 |
 | 账号 | ✅ Cookie / 扫码 | `auth.state` · `auth.account` · `auth.cookie.help` · `auth.cookie.export` · `auth.login.cookie` · `auth.qr.create` · `auth.qr.poll` · `auth.logout` |
-| 账号资料 · 等级 · 最近在听 | ✅ | `user.detail` · `user.level` · 能力 `user` · 返回真实资料、等级进度与最近播放；缺失字段返回真实 0 或空值 |
-| 收藏 · 用户歌单 | ❌ 未支持 | 未声明能力 · `like.set` 与歌单写操作返回只读错误 · `playlist.user` 返回空列表 · 页面不得当作已支持 |
-| 关注 / Wiki | ❌ 未实现 | 不提供关注 / 取关与 Wiki · 不写入 `@capabilities` |
+| 账号资料 · 等级 · 最近在听 | ✅ | `user.detail` · `user.level` · 能力 `user` · 返回真实资料、等级进度与最近播放；`follows` / `followeds` 优先取真实关系接口快照，不伪造动态数 |
+| 关注用户 | ✅ 只读 | `user.follows` · 能力 `user.follows` · 从 `/v4/follow_list` 混合快照中按用户行映射 `SourceUserInfo`，不把歌手伪装成用户 |
+| 粉丝 | ✅ 只读 | `user.followers` · 能力 `user.followers` · 读取 `/v2/fans_list` 真实粉丝快照 |
+| 关注歌手 | ✅ 只读 | `user.subscribedArtists` · 能力 `user.subscribedArtists` · 从 `/v4/follow_list` 按 `singerid` 与 `iden_type` 识别歌手行并映射 `SourceArtist` |
+| 收藏专辑 | ✅ 只读 | `user.subscribedAlbums` · 能力 `user.subscribedAlbums` · 从 `/v7/get_all_list` 混合快照中筛选 `source=2` 或带 `musiclib_id` 的专辑行 |
+| 用户动态 | ❌ 未声明 | 不声明 `user.events` · 酷狗只有刷歌动态流，没有稳定的「我的动态」公开接口 · 调用返回明确不支持错误，不返回空数组占位 |
+| 用户歌单 · 歌曲收藏 | ❌ 未支持 | 未声明能力 · `like.set` 与歌单写操作返回只读错误 · `playlist.user` 返回空列表 · 页面不得当作已支持 |
+| 取关 · Wiki | ❌ 未实现 | 不提供关注 / 取关写操作与 Wiki · 不写入 `@capabilities` |
 | 无损 / 高品质取流 | ❌ 未承诺 | 按优先级请求并降级，实际音质以接口返回为准 |
 
 - 当前源码：[`plugins/kugou/plugin.js`](plugins/kugou/plugin.js)。
-- `@capabilities`：`search, track, stream, lyric, playlist, recommend, recommend.daily, recommend.public, fm.public, chart, artist, album, mv, auth, auth.cookie, auth.qr, podcast, user`。
+- `@capabilities`：`search, track, stream, lyric, playlist, recommend, recommend.daily, recommend.public, fm.public, chart, artist, album, mv, auth, auth.cookie, auth.qr, podcast, user, user.follows, user.followers, user.subscribedArtists, user.subscribedAlbums`。
 - 插件分正式版 | 测试版双通道，随宿主「设置 → 更新渠道」切换。
 
 ## 安装
@@ -66,30 +72,32 @@
 
 - 单文件 UTF-8 JavaScript · 头部 JSDoc 声明 `@id kugou`、`@name 酷狗音乐`、`@version`、`@author`、`@description 酷狗音乐在线源`、`@capabilities`、`@updateUrl`。
 - 导出 `module.exports = { dispatch(method, params) }`。
-- 已实现方法：`handshake` · `shutdown` · `search.tracks` / `search.artists` / `search.albums` / `search.podcastShows` · `track.detail` · `stream.resolve` · `lyric.get` · `playlist.get` / `playlist.tracks` / `playlist.hot` · `recommend.playlists` / `recommend.daily` / `recommend.fm` · `fm.trash` · `podcast.recommend` / `podcast.episodes` / `podcast.detail` / `podcast.subscribed` / `podcast.recentVoices` · `charts.list` · `artist.detail` / `artist.songs` · `album.detail` · `mv.detail` · `comments.get` · `auth.state` / `auth.account` / `auth.cookie.help` / `auth.cookie.export` / `auth.login.cookie` / `auth.qr.create` / `auth.qr.poll` / `auth.logout` · `user.detail` / `user.level`。
+- 已实现方法：`handshake` · `shutdown` · `search.tracks` / `search.artists` / `search.albums` / `search.podcastShows` · `track.detail` · `stream.resolve` · `lyric.get` · `playlist.get` / `playlist.tracks` / `playlist.hot` · `recommend.playlists` / `recommend.daily` / `recommend.fm` · `fm.trash` · `podcast.recommend` / `podcast.episodes` / `podcast.detail` / `podcast.subscribed` / `podcast.recentVoices` · `charts.list` · `artist.detail` / `artist.songs` · `album.detail` · `mv.detail` · `comments.get` · `auth.state` / `auth.account` / `auth.cookie.help` / `auth.cookie.export` / `auth.login.cookie` / `auth.qr.create` / `auth.qr.poll` / `auth.logout` · `user.detail` / `user.level` / `user.follows` / `user.followers` / `user.subscribedArtists` / `user.subscribedAlbums` · `user.events` 返回明确不支持错误。
 - 未实现的搜索分类返回 `{ items: [], total: 0, limit, offset, hasMore: false }`；歌单写操作、`like.set`、`comments.add` / `comments.delete` 返回可读只读错误。
 - **曲目索引**：`Track.id` 使用酷狗 `album_audio_id`；`state.tracks` 保存完整映射，`state.trackIndex` 保存最小检索映射 `id → "hash|durationMs"`。`stream.resolve` / `lyric.get` / `track.detail` / `comments.get` 在索引缺失时按歌曲 ID 自动反查并重建索引；重建失败时在错误或 `lyric.get` 的 `message` 中返回诊断原因。
 - **`stream.resolve`**：入参 `{ ids, br }`，返回 `{ "<id>": { url, headers } }`；按请求音质从高到低尝试，全部失败抛出可读错误，部分失败保留成功项。
 - **听书 · 播客方法**：`search.podcastShows` 入参 `{ q, limit, offset }`，经酷狗听书公开搜索与节目详情聚合返回 `{ items, total, limit, offset, hasMore }`，节目字段含 `id` / `name` / `coverUrl` / `description` / `showId` / `showName` / `author` / `sourceId`；`podcast.recommend` 入参 `{ limit }` 返回可播放分集；`podcast.episodes` 入参 `{ showId, showName, limit, offset, asc }`，支持升序与降序分页，分集字段含 `showId` / `showName` / `coverUrl` / `durationMs` / `author` / `sourceId` / `song`，`song` 使用 `album_audio_id` 并复用现有取流、曲目索引与播放队列；`podcast.detail` 入参 `{ showId }` 返回节目详情。`podcast.subscribed` / `podcast.recentVoices` 未登录时提示先登录，已登录时返回明确的暂不支持错误。
 - **听书取流诊断**：听书推荐、搜索、节目详情与分集使用酷狗公开长音频网关的标准 Android 公共参数，不内置账号或密钥；请求自动复用现有 Cookie / 扫码登录态。章节 `hash` / `hash_320` 与时长写入 `state.tracks` / `state.trackIndex`，经 `getSongInfo.php` 取流，免费章节返回直链与 `stream.resolve` 请求头，付费或 VIP 章节返回「需要付费 / 会员权益」等可读错误，不绕过限制。日志只记录公开曲目 ID 与错误摘要，不记录 Cookie 或完整请求签名。
-- **测试**：已用真实联网脚本验证听书搜索、节目详情、推荐分集、分集升序 / 降序分页、免费章节取流与 CDN 可达性、付费章节错误提示、`state.tracks` 裁剪后凭 `state.trackIndex` 冷启动取流，以及账号级方法未登录 / 已登录提示；脚本为本地验证工具，不随仓库发布。
 - **`lyric.get`**：入参 `{ id, withRomaji }`，返回 `{ lrc, translated, romaji, yrc, ytlrc, yromalrc, message }`；`yrc` 每行 `[行开始毫秒,行时长毫秒](字开始毫秒,字时长毫秒,0)字…`；没有逐字歌词时 `yrc` / `ytlrc` / `yromalrc` 返回空字符串，由宿主回退按行线性进度；KRC 失败回退 LRC 时 `message` 写明原因。
 - **`recommend.fm` / `fm.trash`**：公开推荐流每次返回 10 首，按轮换页推进并排除最近与本地不喜欢的曲目；`fm.trash` 仅写入本机状态。
 - **`comments.get`**：入参 `{ id, limit, offset }`，返回 `{ hot, items, total }`；只读。
 - **`mv.detail`**：入参 `{ id }`，返回 `SourceMv` 结构；`id` 来自搜索或榜单结果映射的 `mvId`。
 - **账号**：`auth.cookie.help` 返回 `{ mode: "single", fields: ["KuGoo"], summary, steps, placeholder }`；`auth.login.cookie` 接受 KuGoo 完整值或整串 Cookie，缺字段时明确提示缺少 `KugooID` 或 `t`；`auth.cookie.export` 已登录返回 `{ cookie }`，未登录报「当前未登录，无法导出 Cookie」；`auth.qr.create` 返回 `{ key, url }`，`auth.qr.poll` 返回状态与账号；Cookie 与扫码登录都经 `autologin` 校验后写入 `state.json`；`auth.logout` 清理插件内 Cookie / token。
-- **`user.detail`**：入参 `{ uid, limit }`，返回 `{ userId, nickname, avatarUrl, signature, follows, followeds, eventCount, listenSongs, birthdayMs, province, city, recentSongs }`；未登录返回全 0 / 空资料与空 `recentSongs`；已登录读取酷狗账号资料接口，失败时用 `state.auth` 或 Cookie 中缓存的昵称、头像、userId 兜底并记录日志；最近播放默认最多 30 首，映射为现有酷狗曲目 DTO，按歌曲 ID 去重并保持最近顺序，接口失败或无记录返回空数组并记录日志，不抛错。
+- **测试**：已用真实联网脚本验证听书搜索、节目详情、推荐分集、分集升序 / 降序分页、免费章节取流与 CDN 可达性、付费章节错误提示、`state.tracks` 裁剪后凭 `state.trackIndex` 冷启动取流；已用本地单元脚本覆盖账号关系请求签名、混合关注列表分流、粉丝与收藏专辑分页、异常与空结果分支及 QuickJS 兼容性；已用真实联网探活确认关注 / 粉丝 / 收藏接口请求可到达上游鉴权层并返回 `20017`，真实账号条数核对需提供有效登录态后执行。脚本为本地验证工具，不随仓库发布。
+- **`user.detail`**：入参 `{ uid, limit }`，返回 `{ userId, nickname, avatarUrl, signature, follows, followeds, listenSongs, birthdayMs, province, city, recentSongs }`；未登录返回全 0 / 空资料与空 `recentSongs`；已登录读取酷狗账号资料接口，失败时用 `state.auth` 或 Cookie 中缓存的昵称、头像、userId 兜底并记录日志；`follows` / `followeds` 优先取真实关注与粉丝快照，快照失败才回退资料字段；不返回伪造的 `eventCount`；最近播放默认最多 30 首，映射为现有酷狗曲目 DTO，按歌曲 ID 去重并保持最近顺序，接口失败或无记录返回空数组并记录日志，不抛错。
 - **`user.level`**：入参 `{}`，返回 `{ level, progress, listenSongs, nextPlayCount }`；未登录或接口失败返回全 0；已登录读取真实等级与点数，`progress` 按当前等级点数区间计算并截断到 0–1；酷狗等级接口不提供听歌首数与下一级所需首数，`listenSongs` / `nextPlayCount` 返回真实 0。
+- **`user.follows` / `user.followers` / `user.subscribedArtists` / `user.subscribedAlbums`**：入参 `{ uid, limit, offset }` 或 `{ limit, offset }`，返回 `SourceUserInfo` / `SourceArtist` / `SourceAlbum` 数组；关注接口 `/v4/follow_list` 返回用户与歌手混合快照，按 `singerid` 与 `iden_type` 分流，用户行映射 `user.follows`，歌手行映射 `user.subscribedArtists`；粉丝接口 `/v2/fans_list` 返回完整快照；收藏专辑从 `/v7/get_all_list` 的 `type=2` 混合快照筛选 `source=2` 或带 `musiclib_id` 的行；均只支持当前登录账号，`uid` 非当前账号抛明确错误，上游快照按 `limit` / `offset` 本地切片；未登录、Cookie 失效、接口失败或结构异常抛明确错误，只有接口成功且确实为空才返回 `[]`；缺失计数字段填 0，不伪造。
+- **`user.events`**：酷狗未提供稳定的「我的动态」公开接口，`/youth/v3/user/get_dynamic` 是刷歌动态流，不能冒充用户动态；不声明 `user.events` 能力，调用时返回明确不支持错误，禁止用空数组占位。
 - 完整协议与宿主 API 见主程序仓库 [`docs/PLUGIN_PROTOCOL.md`](https://github.com/ciaotanjiajun/Music/blob/main/docs/PLUGIN_PROTOCOL.md)。
 
 ## 发布与 CI
 
 推送 `main` 触发 GitHub Actions「Publish KuGou plugin」自动发布，产物 `kugou.js` 与 `plugins/kugou/plugin.js` 完全一致，附 SHA-256。
 
-- 当前 `main` 版本：`2026.12.24.6`（测试版，Tag `kugou-v2026.12.24.6`，Pre-release，用于账号资料 / 等级 / 最近在听能力验收）。
+- 当前 `main` 版本：`2026.12.24.7`（测试版，Tag `kugou-v2026.12.24.7`，Pre-release，用于账号关系与收藏专辑能力验收）。
 - 正式渠道当前最新：`2026.12.24`（Tag `kugou-v2026.12.24`）；下一正式版按实际发布日期发布。
 - 版本日期取实际发布当天；同一天多个测试版只递增末尾序号，不写未来日期。
-- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正测试版（当前 `2026.12.24.6`）。
+- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正测试版（当前 `2026.12.24.7`）。
 
 | 通道 | `@version` 格式 | Tag | Release 类型 |
 |---|---|---|---|
@@ -105,17 +113,18 @@
 1. **索引自动重建**：`state.tracks` 上限 400 条，`state.trackIndex` 上限 3000 条；索引缺失时按歌曲 ID 自动反查并重建，若公开接口未返回可用音源标识则需重新搜索该歌曲。听书分集同样写入最小索引 `id → "hash|durationMs"`，冷启动后无需完整曲目缓存即可取流。
 2. **取流音质**：使用酷狗公开网页 / 移动网页接口，实际音质以接口返回为准；付费、VIP 或版权受限曲目与听书章节返回可读错误，不绕过限制。
 3. **账号能力**：支持 Cookie 与扫码登录；手机号 / 短信登录需要额外加密与风控校验，未实现且未声明，调用时返回明确提示。账号级听书订阅与最近收听未实现：公开长音频接口可匿名读取推荐、搜索、专辑详情与分集，但账号级听书历史 / 收藏只出现在酷狗官方 IoT SDK `UltimateLongAudioApi` 的相对路径映射中，文档明确实际域名、签名和公共参数由 SDK 统一追加；公开网关尝试 `/longaudio/play/history/*` 返回 404，`favorite/album/list` 返回 502，无法稳定访问。因此 `podcast.subscribed` / `podcast.recentVoices` 不伪造数据，已登录时返回明确暂不支持错误。
-4. **歌单只读 · 收藏 / 用户歌单未支持**：新建、收藏、编辑、排序、删除、添加 / 移除曲目与歌曲收藏均返回只读错误；`playlist.user` 返回空列表。宿主 `playlist` 能力为粗粒度开关，可能仍展示写操作按钮，点击后会得到只读错误，页面不能当作已支持。
+4. **歌单只读 · 用户歌单与歌曲收藏未支持**：新建、收藏、编辑、排序、删除、添加 / 移除曲目与歌曲收藏均返回只读错误；`playlist.user` 返回空列表。收藏专辑只读能力由 `user.subscribedAlbums` 提供，不把歌单写操作当作已支持。宿主 `playlist` 能力为粗粒度开关，可能仍展示写操作按钮，点击后会得到只读错误，页面不能当作已支持。
 5. **评论只读**：`comments.get` 仅支持读取公开评论；发布、删除评论未实现且未声明 `comment` 能力。
 6. **FM / 每日推荐非账号个性化**：`recommend.fm` 来自公开首页与热门歌单预览歌曲，`recommend.daily` 来自公开首页；`fm.trash` 仅写入本机状态，不同步酷狗账号。
 7. **MV 范围**：仅搜索 / 榜单结果带 `mvId` 时可播放；受版权、地区或付费限制时返回可读错误。
 8. **榜单与歌单 ID**：歌单 ID 使用 `specialid`；榜单歌单 ID 使用 `900000000 + rankid`。
 9. **搜索范围**：搜索歌手返回接口当页有限候选；搜索专辑返回接口分页总数。
-10. **未实现范围**：关注 / 取关、Wiki、搜索用户 / 歌单、账号听书订阅与最近收听未实现且未声明对应细项能力；账号资料、等级、最近在听已实现并声明 `user`；听书 / 播客推荐、搜索、分集与详情已实现并声明 `podcast`。
+10. **未实现范围**：关注 / 取关写操作、用户动态、用户歌单、Wiki、搜索用户 / 歌单、账号听书订阅与最近收听未实现且未声明对应细项能力；账号资料、等级、最近在听、关注用户、粉丝、关注歌手与收藏专辑已实现并声明对应 `user` 细项能力；听书 / 播客推荐、搜索、分集与详情已实现并声明 `podcast`。
 11. **听书接口兼容性**：听书推荐、搜索、节目详情与分集来自酷狗公开长音频网关；接口可能随官方调整变更，异常时返回可读错误，不伪造数据。VIP / 付费听书取流依赖现有登录态与 `getSongInfo.php` 返回，不绕过付费或 DRM 限制。
 12. **接口兼容性**：酷狗公开接口可能随官方调整变更，异常时返回可读错误，不伪造数据。
-13. **账号资料与等级字段**：`user.detail` 资料与最近播放依赖酷狗账号接口与当前登录 Cookie / token；接口失败或无记录时不抛错，资料使用登录缓存兜底，最近播放返回空数组并记录日志。`user.level` 使用酷狗等级接口按当前登录 userId 查询，平台不提供听歌首数与升级所需首数，因此 `listenSongs` / `nextPlayCount` 为 0；接口不可用时返回全 0 并记录日志。
-14. **宿主适配**：宿主已支持 `auth.cookie.help` / `auth.cookie.export`、`recommend.daily`、`fm.public`、`user` 能力与播客页模型；旧宿主若未消费新方法，仍可直接粘贴 KuGoo 值或整串 Cookie 登录。
+13. **账号资料与关系字段**：`user.detail` 资料与最近播放依赖酷狗账号接口与当前登录 Cookie / token；接口失败或无记录时不抛错，资料使用登录缓存兜底，最近播放返回空数组并记录日志；`follows` / `followeds` 优先读取真实关系接口快照，失败才回退资料字段；不返回伪造的 `eventCount`，宿主按能力隐藏动态入口。`user.level` 使用酷狗等级接口按当前登录 userId 查询，平台不提供听歌首数与升级所需首数，因此 `listenSongs` / `nextPlayCount` 为 0；接口不可用时返回全 0 并记录日志。
+14. **账号关系接口**：关注与粉丝列表来自概念版网关完整快照，本地按 `limit` / `offset` 切片；`/v4/follow_list` 混合返回用户与歌手行，插件按 `singerid` 与 `iden_type` 分流；未登录、Cookie 失效、接口失败或结构异常一律抛明确错误，不返回空数组假装无数据；缺失计数字段填 0。日志不打印完整 Cookie、token 或签名。
+15. **宿主适配**：宿主已支持 `auth.cookie.help` / `auth.cookie.export`、`recommend.daily`、`fm.public`、`user` 能力、`user.follows` / `user.followers` / `user.subscribedArtists` / `user.subscribedAlbums` 与播客页模型；旧宿主若未消费新方法，仍可直接粘贴 KuGoo 值或整串 Cookie 登录。
 
 ## 免责声明
 

@@ -1,7 +1,7 @@
 name: Publish KuGou plugin
 
 # 触发说明：推送 main 且改动 plugins/kugou/plugin.js 或本工作流时自动发布，也可手动触发；
-# 发布版本取 plugin.js 的 @version，当前 main 为测试版 2026.12.24.6（Pre-release，账号资料 / 等级 / 最近在听验收）；
+# 发布版本取 plugin.js 的 @version，当前 main 为测试版 2026.12.24.7（Pre-release，账号关系 / 收藏专辑验收）；
 # 正式版 2026.12.24 保留，下一正式版按实际发布日期发布，禁止未来日期版本。
 on:
   push:
