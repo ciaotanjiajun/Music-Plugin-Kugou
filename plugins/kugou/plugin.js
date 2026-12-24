@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.11
+ * @version 2026.12.24.12
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
  * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.11';
+const PLUGIN_VERSION = '2026.12.24.12';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -611,24 +611,12 @@ async function rebuildLookup(id) {
   const keyword = clean((meta.name || '') + ' ' + (meta.artistName || ''));
   if (keyword) {
     try {
-      const url = 'https://songsearch.kugou.com/song_search_v2?' + encodeQuery({
-        keyword: keyword,
-        page: 1,
-        pagesize: 20,
-        userid: '-1',
-        clientver: '',
-        platform: 'WebFilter',
-        tag: 'em',
-        filter: '2',
-        iscorrection: '1',
-        privilege_filter: '0',
-      });
-      const j = await getJson(url, '按关键词反查酷狗曲目');
-      const list = asList(asMap(j.data).lists);
+      const sr = await fetchMobileSongSearchPage(keyword, 1, 20);
+      const list = sr.raw;
       for (let i = 0; i < list.length; i++) {
         const m = asMap(list[i]);
-        const matchedId = toInt(m.AlbumAudioID, toInt(m.album_audio_id, toInt(m.albumAudioId)));
-        const matchedAudioId = toInt(m.Audioid, toInt(m.audio_id, toInt(m.audioId)));
+        const matchedId = toInt(m.album_audio_id, toInt(m.AlbumAudioID, toInt(m.MixSongID, toInt(m.albumAudioId, toInt(m.EMixSongID, toInt(m.ID, 0))))));
+        const matchedAudioId = toInt(m.audio_id, toInt(m.Audioid, toInt(m.audioId, 0)));
         if (matchedId !== rid && !(meta.audioId && matchedAudioId === meta.audioId)) continue;
         const ex = extractTrack(m, meta.coverUrl);
         if (!ex || !ex.entry) continue;
@@ -1607,34 +1595,101 @@ function dtoAlbum(raw) {
 }
 
 // ---------------- 搜索 ----------------
+function mobileSearchApiError(j, label) {
+  const m = asMap(j);
+  const code = m.errcode !== undefined && m.errcode !== null ? m.errcode : m.error_code;
+  const msg = clean(stripHtml(toStr(m.error, toStr(m.errmsg, toStr(m.error_msg, toStr(m.message, ''))))));
+  let out = (label || '搜索') + '失败';
+  if (code !== undefined && code !== null && toInt(code, 0) !== 0) out += '（错误码 ' + toInt(code, 0) + '）';
+  if (msg) out += '：' + msg;
+  return makeErr(out);
+}
+
+function ensureMobileSearchOk(j, label) {
+  const m = asMap(j);
+  if (toInt(m.status, 0) !== 1) throw mobileSearchApiError(m, label);
+  if (m.errcode !== undefined && m.errcode !== null && toInt(m.errcode, 0) !== 0) {
+    throw mobileSearchApiError(m, label);
+  }
+  return m;
+}
+
+async function fetchMobileSearchJson(kind, label, q, page, pagesize) {
+  const url = 'https://mobiles.kugou.com/api/v3/search/' + kind + '?' + encodeQuery({
+    format: 'json',
+    keyword: q,
+    page: page,
+    pagesize: pagesize,
+    showtype: 1,
+  });
+  const j = await getJson(url, label, { headers: { 'Referer': 'https://www.kugou.com/' } });
+  return ensureMobileSearchOk(j, label);
+}
+
+async function fetchMobileSongSearchPage(q, page, pagesize) {
+  const j = await fetchMobileSearchJson('song', '搜索歌曲', q, page, pagesize);
+  const data = asMap(j.data);
+  let raw = asList(data.info);
+  if (!raw.length) raw = asList(data.lists);
+  return { raw: raw, total: toInt(data.total, raw.length) };
+}
+
+async function fetchMobileAlbumSearchPage(q, page, pagesize) {
+  const j = await fetchMobileSearchJson('album', '搜索专辑', q, page, pagesize);
+  const data = asMap(j.data);
+  let raw = asList(data.info);
+  if (!raw.length) raw = asList(data.lists);
+  const items = raw.map(dtoAlbum).filter(function (a) { return a.id > 0 && a.name; });
+  return { items: items, total: toInt(data.total, items.length) };
+}
+
+// 手机端搜索接口单页返回上限为 30；offset/limit 不落在页边界时最多补拉后续页，避免少返回曲目。
+async function fetchMobileSearchWindow(fetchPage, off, lim, fixedPageSize) {
+  const ps = fixedPageSize && fixedPageSize > 0 ? fixedPageSize : lim;
+  let page = Math.floor(off / ps) + 1;
+  const rem = off % ps;
+  const first = await fetchPage(page, ps);
+  let items = first.items.slice(rem);
+  let total = first.total;
+  let reads = 1;
+  while (items.length < lim && reads < 4) {
+    const pageEnd = page * ps;
+    const moreByTotal = total > 0 && pageEnd < off + lim && pageEnd < total;
+    const moreUnknown = total <= 0 && first.items.length >= ps;
+    if (!moreByTotal && !moreUnknown) break;
+    page++;
+    const next = await fetchPage(page, ps);
+    if (!next.items.length) break;
+    items = items.concat(next.items);
+    if (next.total > total) total = next.total;
+    reads++;
+  }
+  return { items: items.slice(0, lim), total: total };
+}
+
+// 专辑搜索接口在 page*pagesize 超过 500 时返回空页；使用 500 的约数作为上游页大小，保证尾页也可访问。
+function albumSearchPageSize(lim) {
+  const divisors = [20, 10, 5, 4, 2, 1];
+  for (let i = 0; i < divisors.length; i++) {
+    if (lim >= divisors[i]) return divisors[i];
+  }
+  return 1;
+}
+
 async function searchTracks(keyword, offset, limit) {
   const q = clean(keyword);
   const off = Math.max(0, toInt(offset));
   const lim = clampLimit(limit, 30);
   if (!q) return pageResult([], 0, off, lim);
-  const page = Math.floor(off / lim) + 1;
-  const rem = off % lim;
-  const url = 'https://songsearch.kugou.com/song_search_v2?' + encodeQuery({
-    keyword: q,
-    page: page,
-    pagesize: lim,
-    userid: '-1',
-    clientver: '',
-    platform: 'WebFilter',
-    tag: 'em',
-    filter: '2',
-    iscorrection: '1',
-    privilege_filter: '0',
-  });
-  const j = await getJson(url, '搜索歌曲', { headers: { 'Referer': 'https://www.kugou.com/' } });
-  const data = asMap(j.data);
-  const rawList = asList(data.lists);
-  let items = normalizeTrackList(rawList, '');
+  const result = await fetchMobileSearchWindow(async function (page, pagesize) {
+    const r = await fetchMobileSongSearchPage(q, page, pagesize);
+    return { items: normalizeTrackList(r.raw, ''), total: r.total };
+  }, off, lim);
   flushCache();
-  if (rem > 0) items = items.slice(rem, rem + lim);
-  else items = items.slice(0, lim);
-  const total = toInt(data.total, items.length);
-  return pageResult(items, total, off, lim);
+  if (off < result.total && !result.items.length) {
+    throw makeErr('搜索歌曲返回异常：结果总数为 ' + result.total + ' 但未解析出曲目');
+  }
+  return pageResult(result.items, result.total, off, lim);
 }
 
 async function searchArtists(keyword, offset, limit) {
@@ -1642,19 +1697,13 @@ async function searchArtists(keyword, offset, limit) {
   const off = Math.max(0, toInt(offset));
   const lim = clampLimit(limit, 50);
   if (!q) return pageResult([], 0, off, lim);
-  const url = 'https://mobiles.kugou.com/api/v3/search/singer?' + encodeQuery({
-    format: 'json',
-    keyword: q,
-    page: 1,
-    pagesize: 50,
-    showtype: 1,
-  });
-  const j = await getJson(url, '搜索歌手');
-  let raw = Array.isArray(j.data) ? j.data : asList(asMap(j.data).info);
-  const total = raw.length;
-  const sliced = raw.slice(off, off + lim);
-  const items = sliced.map(dtoArtist).filter(function (a) { return a.id > 0 && a.name; });
-  return pageResult(items, total, off, lim);
+  const j = await fetchMobileSearchJson('singer', '搜索歌手', q, 1, 50);
+  const data = j.data;
+  let raw = Array.isArray(data) ? data : asList(asMap(data).info);
+  if (!raw.length) raw = asList(asMap(data).lists);
+  // 手机端歌手搜索固定返回相关度靠前的结果集，不提供真实分页；按实际返回数量计算 total 与 hasMore。
+  const all = raw.map(dtoArtist).filter(function (a) { return a.id > 0 && a.name; });
+  return pageResult(all.slice(off, off + lim), all.length, off, lim);
 }
 
 async function searchAlbums(keyword, offset, limit) {
@@ -1662,21 +1711,13 @@ async function searchAlbums(keyword, offset, limit) {
   const off = Math.max(0, toInt(offset));
   const lim = clampLimit(limit, 30);
   if (!q) return pageResult([], 0, off, lim);
-  const page = Math.floor(off / lim) + 1;
-  const rem = off % lim;
-  const url = 'https://mobiles.kugou.com/api/v3/search/album?' + encodeQuery({
-    format: 'json',
-    keyword: q,
-    page: page,
-    pagesize: lim,
-    showtype: 1,
-  });
-  const j = await getJson(url, '搜索专辑');
-  const data = asMap(j.data);
-  let items = asList(data.info).map(dtoAlbum).filter(function (a) { return a.id > 0 && a.name; });
-  if (rem > 0) items = items.slice(rem, rem + lim);
-  else items = items.slice(0, lim);
-  return pageResult(items, toInt(data.total, items.length), off, lim);
+  const result = await fetchMobileSearchWindow(function (page, pagesize) {
+    return fetchMobileAlbumSearchPage(q, page, pagesize);
+  }, off, lim, albumSearchPageSize(lim));
+  if (off < result.total && !result.items.length) {
+    throw makeErr('搜索专辑返回异常：结果总数为 ' + result.total + ' 但未解析出专辑');
+  }
+  return pageResult(result.items, result.total, off, lim);
 }
 
 // ---------------- 歌单 / 榜单 / 推荐 ----------------
@@ -4844,8 +4885,9 @@ async function fetchCloudPlaylists(creds) {
       memoCloudPlaylistRow(row);
       added++;
     }
-    if (env.rows.length < pageSize) break;
+    if (!env.rows.length) break;
     if (totalKnown && rows.length >= total) break;
+    if (!totalKnown && env.rows.length < pageSize) break;
     if (added === 0) break;
   }
   return { rows: rows, total: totalKnown ? Math.max(total, rows.length) : rows.length, totalVer: totalVer };
@@ -5058,8 +5100,9 @@ async function fetchCloudTracksByListId(creds, listid, type, label) {
       rows.push(row);
       added++;
     }
-    if (env.rows.length < pageSize) break;
+    if (!env.rows.length) break;
     if (totalKnown && rows.length >= total) break;
+    if (!totalKnown && env.rows.length < pageSize) break;
     if (added === 0) break;
   }
   return {
@@ -5096,7 +5139,10 @@ async function fetchCloudTracksByGid(creds, gid, label) {
     const env = extractCloudTrackEnvelope(j, label || '获取歌单曲目');
     total = env.total || total;
     for (let i = 0; i < env.rows.length; i++) rows.push(env.rows[i]);
-    if (env.rows.length < pageSize || (total > 0 && rows.length >= total)) break;
+    if (!env.rows.length) break;
+    if (total > 0 && rows.length >= total) break;
+    if (total <= 0 && env.rows.length < pageSize) break;
+    if (rows.length <= 0) break;
   }
   return { rows: rows, total: total || rows.length };
 }
