@@ -59,7 +59,7 @@
 
 - 当前源码：[`plugins/kugou/plugin.js`](plugins/kugou/plugin.js)。
 - `@capabilities`：`search, track, stream, lyric, playlist, recommend, recommend.daily, recommend.public, fm.public, chart, artist, album, mv, auth, auth.cookie, auth.qr, podcast, user, user.follows, user.followers, user.subscribedArtists, user.subscribedAlbums`。
-- 插件使用日历版本号：日期格式 `YYYY.MM.DD` 对应普通 Release，带 `.N` 的版本 `YYYY.MM.DD.N` 对应 Pre-release；宿主按更新渠道读取对应 Release 类型。
+- 插件使用日历版本号：日期格式 `YYYY.MM.DD` 对应普通 Release，带 `.N` 的版本 `YYYY.MM.DD.N` 对应 Pre-release；宿主按 Release 类型读取对应版本。
 
 ## 安装
 
@@ -107,7 +107,7 @@
 
 - 工作流校验 `@version` 格式；带 `.N` 的版本自动标记 `prerelease=true`。
 - 已发布版本不可覆盖：同一 tag 下 `kugou.js` 摘要不一致时工作流失败，需递增 `@version`。
-- 宿主更新渠道按 Release 类型读取，带 `.N` 的 Pre-release 与日期格式的普通 Release 分别保留。
+- 宿主按 Release 类型读取，带 `.N` 的 Pre-release 与日期格式的普通 Release 分别保留。
 
 ## 已知限制
 
