@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.10
+ * @version 2026.12.24.11
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
  * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.10';
+const PLUGIN_VERSION = '2026.12.24.11';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -4331,9 +4331,22 @@ function parseCollectionListEnvelope(j, label) {
 
 function isCollectionAlbumRow(raw) {
   const m = asMap(raw);
-  if (firstFiniteInt([m.source]) === 2) return true;
-  return (m.musiclib_id !== undefined && m.musiclib_id !== null && clean(toStr(m.musiclib_id)) !== '' && toInt(m.musiclib_id, 0) > 0) ||
-    (m.musicLibId !== undefined && m.musicLibId !== null && clean(toStr(m.musicLibId)) !== '' && toInt(m.musicLibId, 0) > 0);
+  const type = firstFiniteInt([m.type, m.list_type]);
+  const source = firstFiniteInt([m.source, m.Source]);
+  const musiclib = toInt(firstText([m.musiclib_id, m.musicLibId, m.musiclibid]), 0);
+  // 明确的歌单类型（自建 0 / 收藏歌单 1）优先保留，避免异常的 source / musiclib 字段把正常歌单误过滤。
+  if (type === 0 || type === 1) return false;
+  if (type === 2) return true;
+  return source === 2 || musiclib > 0;
+}
+
+// 收藏专辑接口需要比歌单列表更宽的专辑判定：即使上游省略 type，source=2 或 musiclib_id 也视为专辑。
+function isSubscribedAlbumRow(raw) {
+  const m = asMap(raw);
+  const type = firstFiniteInt([m.type, m.list_type]);
+  const source = firstFiniteInt([m.source, m.Source]);
+  const musiclib = toInt(firstText([m.musiclib_id, m.musicLibId, m.musiclibid]), 0);
+  return type === 2 || source === 2 || musiclib > 0;
 }
 
 function mapSubscribedAlbumRow(raw) {
@@ -4391,7 +4404,7 @@ async function fetchKugouSubscribedAlbums(creds) {
   const albums = [];
   const seen = {};
   for (let i = 0; i < rows.length; i++) {
-    if (!isCollectionAlbumRow(rows[i])) continue;
+    if (!isSubscribedAlbumRow(rows[i])) continue;
     const a = mapSubscribedAlbumRow(rows[i]);
     if (a && !seen[String(a.id)]) {
       seen[String(a.id)] = true;
@@ -4661,7 +4674,7 @@ async function cloudGatewayCall(method, path, queryParams, bodyObj, extraHeaders
   }
 }
 
-async function cloudPost(path, bodyObj, creds, label, extraQuery) {
+async function cloudPost(path, bodyObj, creds, label, extraQuery, extraHeaders) {
   const base = creds || currentAuthCreds();
   const resolved = requireResolvedCredsForAppid(base, 1005, (label || '酷狗云歌单请求'));
   if (!base || toInt(base.appid, 0) !== 1005 || clean(toStr(base.token)) !== resolved.token) {
@@ -4678,7 +4691,7 @@ async function cloudPost(path, bodyObj, creds, label, extraQuery) {
     userid: resolved.userId,
     token: resolved.token,
   }, asMap(extraQuery));
-  return await cloudGatewayCall('POST', path, q, bodyObj, null, label, resolved);
+  return await cloudGatewayCall('POST', path, q, bodyObj, extraHeaders || null, label, resolved);
 }
 
 function cloudPlaylistListId(row) {
@@ -4704,59 +4717,138 @@ function memoCloudPlaylistRow(row) {
   }
 }
 
-function extractCloudPlaylistRows(j) {
-  const data = asMap(j && j.data);
+function findCloudArrayAndTotal(data, keys, totalKeys) {
   let rows = null;
-  if (Array.isArray(j && j.data)) {
-    rows = j.data;
-  } else {
-    const keys = ['info', 'list', 'lists', 'data'];
-    for (let i = 0; i < keys.length; i++) {
-      if (Array.isArray(data[keys[i]])) {
+  let container = data;
+  let emptyHit = null;
+  for (let i = 0; i < keys.length; i++) {
+    if (Array.isArray(data[keys[i]])) {
+      if (!emptyHit) emptyHit = { rows: data[keys[i]], container: data };
+      if (data[keys[i]].length > 0) {
         rows = data[keys[i]];
+        container = data;
         break;
       }
     }
   }
   if (!rows) {
-    const totalRaw = firstFiniteInt([data.total, data.count, data.list_count, data.total_count]);
-    if (totalRaw === 0) rows = [];
+    const nestedKeys = ['info', 'data', 'list', 'lists', 'result'];
+    for (let i = 0; i < nestedKeys.length && !rows; i++) {
+      const nested = asMap(data[nestedKeys[i]]);
+      if (!Object.keys(nested).length) continue;
+      for (let j = 0; j < keys.length; j++) {
+        if (Array.isArray(nested[keys[j]])) {
+          if (!emptyHit) emptyHit = { rows: nested[keys[j]], container: nested };
+          if (nested[keys[j]].length > 0) {
+            rows = nested[keys[j]];
+            container = nested;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (!rows && emptyHit) {
+    rows = emptyHit.rows;
+    container = emptyHit.container;
+  }
+  let total = null;
+  let sawZero = false;
+  const scopes = [container, data];
+  for (let i = 0; i < scopes.length && total === null; i++) {
+    const values = [];
+    for (let j = 0; j < totalKeys.length; j++) values.push(scopes[i][totalKeys[j]]);
+    const n = firstFiniteInt(values);
+    if (n !== null) {
+      if (n > 0) total = n;
+      else sawZero = true;
+    }
+  }
+  if (total === null && sawZero) total = 0;
+  return { rows: rows, total: total, container: container };
+}
+
+function extractCloudPlaylistRows(j) {
+  const root = asMap(j);
+  let rows = null;
+  let total = null;
+  let totalVer = 0;
+  if (Array.isArray(root.data)) {
+    rows = root.data;
+    total = firstFiniteInt([root.total, root.count, root.list_count, root.total_count]);
+  } else {
+    const data = asMap(root.data);
+    const found = findCloudArrayAndTotal(
+      data,
+      ['info', 'lists', 'list', 'data', 'playlists', 'rows'],
+      ['total', 'count', 'list_count', 'total_count', 'totalCount', 'total_num', 'num']
+    );
+    rows = found.rows;
+    total = found.total;
+    const verScopes = [found.container, data, root];
+    for (let i = 0; i < verScopes.length; i++) {
+      const v = firstFiniteInt([verScopes[i].total_ver, verScopes[i].totalVer]);
+      if (v !== null && v > 0) {
+        totalVer = v;
+        break;
+      }
+    }
+  }
+  // 非空列表却返回 total=0 时视为未给出可信总数，继续按页大小翻页，不能在第一页提前停止。
+  if (total === 0 && rows && rows.length > 0) total = null;
+  if (!rows) {
+    if (total === 0) rows = [];
     else throw makeErr('获取酷狗账号歌单返回结构异常（缺少列表数据）');
   }
-  const totalRaw = firstFiniteInt([data.total, data.count, data.list_count, data.total_count]);
   return {
     rows: rows,
-    total: totalRaw === null ? rows.length : Math.max(totalRaw, rows.length),
-    totalVer: toInt(data.total_ver, toInt(data.totalVer, 0)),
+    total: total === null ? null : Math.max(total, rows.length),
+    totalVer: totalVer,
   };
 }
 
 async function fetchCloudPlaylists(creds) {
   const rows = [];
+  const seen = {};
   let total = 0;
+  let totalKnown = false;
   let totalVer = 0;
   const pageSize = 100;
-  for (let page = 1; page <= 20; page++) {
-    const j = await cloudPost('/cloudlist.service/v8/get_all_list', {
+  for (let page = 1; page <= 50; page++) {
+    const j = await cloudPost('/v7/get_all_list', {
       userid: creds.userId,
       token: creds.token,
-      total_ver: 0,
+      total_ver: 979,
       type: 2,
       page: page,
       pagesize: pageSize,
-    }, creds, '获取酷狗账号歌单', { plat: '1' });
+    }, creds, '获取酷狗账号歌单', { plat: '1', userid: creds.userId, token: creds.token }, {
+      'x-router': 'cloudlist.service.kugou.com',
+    });
     const env = extractCloudPlaylistRows(j);
     if (page === 1) {
-      total = env.total;
       totalVer = env.totalVer;
+      if (env.total !== null) {
+        total = env.total;
+        totalKnown = true;
+      }
     }
+    let added = 0;
     for (let i = 0; i < env.rows.length; i++) {
-      rows.push(env.rows[i]);
-      memoCloudPlaylistRow(env.rows[i]);
+      const row = env.rows[i];
+      const listid = cloudPlaylistListId(row);
+      const key = listid > 0 ? String(listid) : ('row:' + page + ':' + i);
+      if (seen[key]) continue;
+      seen[key] = true;
+      rows.push(row);
+      memoCloudPlaylistRow(row);
+      added++;
     }
-    if (env.rows.length < pageSize || (total > 0 && rows.length >= total)) break;
+    if (env.rows.length < pageSize) break;
+    if (totalKnown && rows.length >= total) break;
+    if (added === 0) break;
   }
-  return { rows: rows, total: total || rows.length, totalVer: totalVer };
+  return { rows: rows, total: totalKnown ? Math.max(total, rows.length) : rows.length, totalVer: totalVer };
 }
 
 function findCloudPlaylistRow(rows, listid) {
@@ -4771,10 +4863,10 @@ function mapCloudPlaylistDto(row, creds) {
   const m = asMap(row);
   const listid = cloudPlaylistListId(m);
   if (listid <= 0) return null;
-  if (isCollectionAlbumRow(m)) return null;
   const isDef = toInt(m.is_def, toInt(m.isDef, 0));
-  const count = toInt(m.count, toInt(m.songcount, 0));
-  if (isDef === 1 && count === 0) return null;
+  // 「我喜欢」优先识别，不能被专辑判定误过滤；普通自建 / 收藏歌单保留（含空歌单）。
+  if (isDef !== 2 && isCollectionAlbumRow(m)) return null;
+  const count = toInt(m.count, toInt(m.songcount, toInt(m.song_count, 0)));
   const listType = toInt(m.type, toInt(m.list_type, 0));
   const name = firstText([m.name, m.listname, m.specialname, m.special_name]) ||
     (isDef === 2 ? '我喜欢' : '未命名歌单');
@@ -4852,28 +4944,34 @@ function normalizeCloudTrackRaw(raw) {
 }
 
 function extractCloudTrackEnvelope(j, label) {
-  const data = asMap(j && j.data);
+  const root = asMap(j);
   let rows = null;
-  if (Array.isArray(j && j.data)) {
-    rows = j.data;
+  let total = null;
+  let listInfo = {};
+  if (Array.isArray(root.data)) {
+    rows = root.data;
+    total = firstFiniteInt([root.count, root.total, root.song_count, root.songcount]);
   } else {
-    const keys = ['songs', 'info', 'list', 'lists', 'data'];
-    for (let i = 0; i < keys.length; i++) {
-      if (Array.isArray(data[keys[i]])) {
-        rows = data[keys[i]];
-        break;
-      }
-    }
+    const data = asMap(root.data);
+    const found = findCloudArrayAndTotal(
+      data,
+      ['songs', 'info', 'list', 'lists', 'data', 'file_list', 'files', 'rows'],
+      ['total', 'count', 'song_count', 'songcount', 'total_count', 'totalCount']
+    );
+    rows = found.rows;
+    total = found.total;
+    listInfo = asMap(found.container.list_info);
+    if (!Object.keys(listInfo).length) listInfo = asMap(data.list_info);
   }
-  const totalRaw = firstFiniteInt([data.count, data.total, data.song_count, data.songcount]);
+  if (total === 0 && rows && rows.length > 0) total = null;
   if (!rows) {
-    if (totalRaw === 0) rows = [];
+    if (total === 0) rows = [];
     else throw makeErr((label || '获取歌单曲目') + '返回结构异常（缺少曲目数据）');
   }
   return {
     rows: rows,
-    total: totalRaw === null ? rows.length : Math.max(totalRaw, rows.length),
-    listInfo: asMap(data.list_info),
+    total: total === null ? null : Math.max(total, rows.length),
+    listInfo: listInfo,
   };
 }
 
@@ -4915,11 +5013,14 @@ function sortCloudRowsForDisplay(rows) {
 
 async function fetchCloudTracksByListId(creds, listid, type, label) {
   const rows = [];
+  const seen = {};
   let total = 0;
+  let totalKnown = false;
+  let listInfo = {};
   const pageSize = 300;
-  for (let page = 1; page <= 20; page++) {
+  for (let page = 1; page <= 50; page++) {
     const now = Math.floor(Date.now() / 1000);
-    const j = await cloudGatewayCall('POST', '/cloudlist.service/v4/get_list_all_file', {
+    const j = await cloudGatewayCall('POST', '/v4/get_list_all_file_v3', {
       appid: '1005',
       clientver: KG_ACCOUNT_CLIENTVER,
       clienttime: now,
@@ -4929,21 +5030,43 @@ async function fetchCloudTracksByListId(creds, listid, type, label) {
     }, {
       listid: listid,
       userid: creds.userId,
-      area_code: 1,
-      show_relate_goods: 0,
+      type: toInt(type, 0),
+      page: page,
       pagesize: pageSize,
+      area_code: 1,
       allplatform: 1,
       show_cover: 1,
-      type: toInt(type, 0),
       token: creds.token,
-      page: page,
-    }, null, label || '获取歌单曲目', creds);
+    }, { 'x-router': 'cloudlist.service.kugou.com' }, label || '获取歌单曲目', creds);
     const env = extractCloudTrackEnvelope(j, label || '获取歌单曲目');
-    total = env.total || total;
-    for (let i = 0; i < env.rows.length; i++) rows.push(env.rows[i]);
-    if (env.rows.length < pageSize || (total > 0 && rows.length >= total)) break;
+    if (page === 1) {
+      listInfo = env.listInfo || {};
+      if (env.total !== null) {
+        total = env.total;
+        totalKnown = true;
+      }
+    }
+    let added = 0;
+    for (let i = 0; i < env.rows.length; i++) {
+      const row = env.rows[i];
+      const m = asMap(row);
+      const fid = toInt(m.fileid, toInt(m.file_id, 0));
+      const hash = firstText([m.hash, m.FileHash, m.Hash]);
+      const key = fid > 0 ? ('f:' + fid) : (hash ? ('h:' + hash) : ('row:' + page + ':' + i));
+      if (seen[key]) continue;
+      seen[key] = true;
+      rows.push(row);
+      added++;
+    }
+    if (env.rows.length < pageSize) break;
+    if (totalKnown && rows.length >= total) break;
+    if (added === 0) break;
   }
-  return { rows: sortCloudRowsForDisplay(rows), total: total || rows.length };
+  return {
+    rows: sortCloudRowsForDisplay(rows),
+    total: totalKnown ? Math.max(total, rows.length) : rows.length,
+    listInfo: listInfo,
+  };
 }
 
 async function fetchCloudTracksByGid(creds, gid, label) {
@@ -5474,17 +5597,14 @@ function findFavoriteCloudRow(rows) {
   const list = asList(rows);
   for (let i = 0; i < list.length; i++) {
     const r = asMap(list[i]);
-    if (isCollectionAlbumRow(r)) continue;
     if (toInt(r.is_def, toInt(r.isDef, 0)) === 2) return r;
   }
   for (let i = 0; i < list.length; i++) {
     const r = asMap(list[i]);
-    if (isCollectionAlbumRow(r)) continue;
     if (clean(toStr(r.name, '')) === '我喜欢') return r;
   }
   for (let i = 0; i < list.length; i++) {
     const r = asMap(list[i]);
-    if (isCollectionAlbumRow(r)) continue;
     if (toInt(r.type, 0) === 0 && cloudPlaylistListId(r) === 2) return r;
   }
   return null;
@@ -5572,7 +5692,7 @@ async function userLikedIds(uid) {
     throw makeErr('获取我喜欢歌曲失败：' + cleanMsg(e));
   }
   const row = findFavoriteCloudRow(snap.rows);
-  if (!row) return [];
+  if (!row) throw makeErr('未找到酷狗「我喜欢」歌单，无法读取或更新喜欢歌曲');
   const listid = cloudPlaylistListId(row);
   if (listid <= 0) return [];
   const env = await fetchCloudTracksByListId(creds, listid, 0, '获取我喜欢歌单');
@@ -5608,29 +5728,35 @@ async function cloudPlaylistDetail(id) {
   const listType = toInt(row.type, 0);
   const isPri = toInt(row.is_pri, toInt(row.isPri, 0)) === 1;
   const gid = cloudPlaylistGid(row);
+  const rowCount = toInt(row.count, toInt(row.song_count, toInt(row.songcount, 0)));
+  const isCollected = listType === 1;
+  const attempts = [];
+  if (isCollected && gid && !isPri) attempts.push('gid');
+  attempts.push('list');
+  if (!isCollected && gid && !isPri) attempts.push('gid');
   let env = null;
-  let lastErr = null;
-  if (gid && !isPri) {
+  const errs = [];
+  for (let i = 0; i < attempts.length; i++) {
     try {
-      env = await fetchCloudTracksByGid(creds, gid, '获取歌单曲目');
+      const next = attempts[i] === 'gid'
+        ? await fetchCloudTracksByGid(creds, gid, '获取歌单曲目')
+        : await fetchCloudTracksByListId(creds, listid, listType === 1 ? 1 : 0, '获取歌单曲目');
+      if (next && rowCount > 0 && next.rows.length === 0 && (next.total || 0) === 0) {
+        errs.push((attempts[i] === 'gid' ? '公开曲目接口' : '云歌单曲目接口') +
+          '返回 0 首，但歌单标注 ' + rowCount + ' 首');
+        continue;
+      }
+      env = next;
+      break;
     } catch (e) {
-      lastErr = e;
-    }
-  }
-  const rowCount = toInt(row.count, 0);
-  const needFallback = !env || (env.rows.length === 0 && env.total === 0 && rowCount > 0);
-  if (needFallback) {
-    try {
-      env = await fetchCloudTracksByListId(creds, listid, listType === 1 ? 1 : 0, '获取歌单曲目');
-      lastErr = null;
-    } catch (e) {
-      env = null;
-      lastErr = e;
+      errs.push(cleanMsg(e));
     }
   }
   if (!env) {
-    if (lastErr) throw lastErr;
-    throw makeErr('获取歌单曲目失败');
+    if (!errs.length) throw makeErr('获取歌单曲目失败');
+    const reason = errs.join('；');
+    if (reason.indexOf('获取歌单曲目失败') === 0) throw makeErr(reason);
+    throw makeErr('获取歌单曲目失败：' + reason);
   }
   const cover = cloudPlaylistCover(row);
   const tracks = mapCloudTrackRowsToDtos(env.rows, cover);

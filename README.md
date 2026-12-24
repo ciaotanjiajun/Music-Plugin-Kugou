@@ -51,7 +51,7 @@
 | 关注用户 | ✅ 只读 | `user.follows` · 能力 `user.follows` · 从 `/v4/follow_list` 混合快照中按用户行映射 `SourceUserInfo`，不把歌手伪装成用户 |
 | 粉丝 | ✅ 只读 | `user.followers` · 能力 `user.followers` · 读取 `/v2/fans_list` 真实粉丝快照 |
 | 关注歌手 | ✅ 只读 | `user.subscribedArtists` · 能力 `user.subscribedArtists` · 从 `/v4/follow_list` 按 `singerid` 与 `iden_type` 识别歌手行并映射 `SourceArtist` |
-| 收藏专辑 | ✅ 只读 | `user.subscribedAlbums` · 能力 `user.subscribedAlbums` · 从 `/v7/get_all_list` 混合快照中筛选 `source=2` 或带 `musiclib_id` 的专辑行 |
+| 收藏专辑 | ✅ 只读 | `user.subscribedAlbums` · 能力 `user.subscribedAlbums` · 从 `/v7/get_all_list` 混合快照中筛选 `type=2`、`source=2` 或带 `musiclib_id` 的专辑行 |
 | 用户动态 | ❌ 未声明 | 不声明 `user.events` · 酷狗只有刷歌动态流，没有稳定的「我的动态」公开接口 · 调用返回明确不支持错误，不返回空数组占位 |
 | 用户歌单 · 歌曲收藏 | ✅ 读写 | `playlist.user` 读取当前账号云歌单（ID `800000000 + listid`）· `playlist.likedIds` 读取「我喜欢」· `like.set` 收藏 / 取消收藏 · 歌单写操作使用登录态云接口，失败明确报错 |
 | 取关 · Wiki | ❌ 未实现 | 不提供关注 / 取关写操作与 Wiki · 不写入 `@capabilities` |
@@ -59,7 +59,7 @@
 
 - 当前源码：[`plugins/kugou/plugin.js`](plugins/kugou/plugin.js)。
 - `@capabilities`：`search, track, stream, lyric, playlist, recommend, recommend.daily, recommend.public, fm.public, chart, artist, album, mv, auth, auth.cookie, auth.qr, podcast, user, user.follows, user.followers, user.subscribedArtists, user.subscribedAlbums`。
-- 插件分正式版 | 测试版双通道，随宿主「设置 → 更新渠道」切换。
+- 插件使用日历版本号：日期格式 `YYYY.MM.DD` 对应普通 Release，带 `.N` 的版本 `YYYY.MM.DD.N` 对应 Pre-release；宿主按更新渠道读取对应 Release 类型。
 
 ## 安装
 
@@ -83,8 +83,8 @@
 - **`comments.get`**：入参 `{ id, limit, offset }`，返回 `{ hot, items, total }`；只读。
 - **`mv.detail`**：入参 `{ id }`，返回 `SourceMv` 结构；`id` 来自搜索或榜单结果映射的 `mvId`。
 - **账号**：`auth.cookie.help` 返回 `{ mode: "single", fields: ["KuGoo"], summary, steps, placeholder }`；`auth.login.cookie` 接受 KuGoo 完整值、KuGoo 内层键值串或整串 Cookie，缺字段时明确提示缺少 `KugooID` 或 `t`；正确解析 KuGoo 中 `a_id`，无 `a_id` 按网页端 `1005` 校验，请求与响应 `a_id` 不一致时拒绝保存；`auth.cookie.export` 已登录返回 `{ cookie }`，未登录报「当前未登录，无法导出 Cookie」；`auth.qr.create` 返回 `{ key, url, qrcodeImg }`，`url` 严格使用官方 `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1005&qrcode=<key>`，创建请求、`qrcode_txt`、轮询、设备参数与保存的 `auth.appid` 全部统一为 `1005`，创建时的设备参数与 Set-Cookie 按 `key` 保存并在 `auth.qr.poll` 全量复用；会话丢失返回 `expired`；轮询状态映射 `0` 过期、`1` 等待扫码、`2` / `3` 待确认、`4` 授权成功、其他值 `failed` 并携带 `rawStatus` / `errorCode`；状态 `4` 返回账号并保存完整登录态，`validateAuth` 失败时在主程序返回结果中保留具体原因与错误码，不吞掉；成功后再用同一二维码与设备会话以 `appid=3116` 轮询一次尝试保存概念版 token 到 `state.auth.appTokens["3116"]`，失败仅记录状态与错误码、不影响 `1005` 登录；Cookie 与扫码登录都经 `autologin` 校验后写入 `state.json`；校验同时读取响应头 `Set-Cookie` 与响应体，兼容 `kg_auth` JSONP、普通 JSON、`document.cookie` 加 `error_code` 与空响应体加 `Set-Cookie`，用户字段支持顶层与 `data` 内层及 `KugooID` / `KugooId` / `kugoo_id` / `userid` / `uid` / `UserName`，token 支持 `t` / `token` 与 KuGoo 内层 `t`；保存时按 appid 记录到 `state.auth.appTokens` 并统一规范化为 `KuGoo=...`；`validateAuth` 将服务端明确凭证失效归为 `auth_invalid`（错误码非 0 提示 token 无效并附原始错误码），网络失败、HTTP 非 2xx、空白响应、缺少凭证与响应 appid 不一致分别返回非 `auth_invalid` 错误码；`auth.account` 只在 `auth_invalid` 时 `clearAuth`，网络 / 参数 / 响应异常保留本地登录态；`auth.logout` 清理插件内 Cookie / token；日志只记录字段名与错误码。
-- **歌单写入方法**：仅支持当前登录账号云歌单；`playlist.user` 返回账号自建 / 收藏歌单与「我喜欢」，ID 使用 `800000000 + listid`，过滤专辑收藏与空默认收藏夹；`playlist.create` 调用 `/cloudlist.service/v5/add_list` 并返回编码后的新歌单 ID；`playlist.update` 调用 `/cloudlist.service/v4/modify_list`（`enckey` + `encstr` 加密 token），支持名称与简介；`playlist.delete` / `playlist.subscribe` 调用 `/cloudlist.service/v3/delete_list` 删除自建或取消收藏；`playlist.tracks` 添加调用 `/cloudlist.service/v6/add_song`、移除调用 `/cloudlist.service/v4/delete_songs`（按曲目映射 `fileid`）；`playlist.reorder` 调用 `/cloudlist.service/v3/modify_song_sort`，以 `{ "<fileid>": <sort> }` 写入 1 起始顺序；`like.set` 读取并写入「我喜欢」歌单；`playlist.get` 对云歌单使用 `get_other_list_file_nofilt`（公开 / 收藏）或 `get_list_all_file`（自建 / 私有）并映射现有曲目 DTO；接口失败、未登录、Cookie 失效、曲目缺少 `fileid` 或目标不存在均抛明确错误，不返回假成功或空结果，日志不输出 Cookie / token / 签名。
-- **测试**：已用真实联网脚本验证扫码创建接口与官方 `qrcode_img` 解码 URL 完全一致、真实轮询返回 `waiting`，并验证全部歌单写接口（新建、编辑、删除、收藏 / 取消收藏、加歌 / 移歌、排序、喜欢）真实到达上游鉴权层并返回 `20017`；本地单元脚本覆盖扫码状态映射 `0/1/2/3/4/7`、`appid=1005` 创建与轮询、同二维码获取 `3116` 凭证及失败回退、设备参数与 Set-Cookie 复用、会话丢失不新建设备、状态 `4` 保存登录态与校验失败原因透传；覆盖 Cookie 显式 `a_id=1005`、缺少 `a_id` 默认 `1005`、`a_id=3116` / 旧 `1014` 凭证隔离与诊断、响应 appid 不一致拒绝；覆盖 `auth.account` 对网络 / HTTP / 空白响应保留登录态、仅服务端明确失效才清理、`20017` / `20018` 业务错误不清理登录态；覆盖 `1005` 标准回退的关注 / 粉丝 / 收藏专辑 / 资料 / 最近播放链路；以及云歌单列表映射、编辑加密 token 解密对拍、排序映射、移除 `fileid` 映射、喜欢 / 取消喜欢、登录与接口失败错误；已用真实联网脚本验证听书搜索、节目详情、推荐分集、分集升序 / 降序分页、免费章节取流与 CDN 可达性、付费章节错误提示、`state.tracks` 裁剪后凭 `state.trackIndex` 冷启动取流；已用本地单元脚本覆盖账号关系请求签名、混合关注列表分流、粉丝与收藏专辑分页、异常与空结果分支；真实扫码端到端与真实账号条数核对需使用有效酷狗账号扫码后执行（当前环境无有效扫码账号）。脚本为本地验证工具，不随仓库发布。
+- **歌单写入方法**：仅支持当前登录账号云歌单；`playlist.user` 通过 `POST /v7/get_all_list`（`x-router: cloudlist.service.kugou.com`，`appid=1005` 签名）读取账号歌单，请求体为 `{ userid, token, total_ver: 979, type: 2, page, pagesize: 100 }`，查询参数带 `plat=1`、`userid`、`token`，兼容 `data.info` / `data.lists` 及嵌套结构，分页在缺失或 `0` 总数时继续按页大小翻页并去重；返回账号自建 / 收藏歌单与「我喜欢」，ID 使用 `800000000 + listid`，明确类型为自建 `0` / 收藏歌单 `1` 的行不被专辑判定误过滤，空歌单也保留，专辑收藏由 `user.subscribedAlbums` 单独读取；`playlist.create` 调用 `/cloudlist.service/v5/add_list` 并返回编码后的新歌单 ID；`playlist.update` 调用 `/cloudlist.service/v4/modify_list`（`enckey` + `encstr` 加密 token），支持名称与简介；`playlist.delete` / `playlist.subscribe` 调用 `/cloudlist.service/v3/delete_list` 删除自建或取消收藏；`playlist.tracks` 添加调用 `/cloudlist.service/v6/add_song`、移除调用 `/cloudlist.service/v4/delete_songs`（按曲目映射 `fileid`）；`playlist.reorder` 调用 `/cloudlist.service/v3/modify_song_sort`，以 `{ "<fileid>": <sort> }` 写入 1 起始顺序；`like.set` 读取并写入「我喜欢」歌单；`playlist.get` 对自建 / 私有云歌单优先调用 `POST /v4/get_list_all_file_v3`（`x-router: cloudlist.service.kugou.com`，请求体含 `listid`、`userid`、`type`、`page`、`pagesize`、`area_code: 1`、`allplatform: 1`、`show_cover: 1`、`token`），收藏 / 公开歌单优先保留 `get_other_list_file_nofilt` 回退链路，失败或接口返回空列表但歌单标注有曲目时抛明确错误；接口失败、未登录、Cookie 失效、曲目缺少 `fileid` 或目标不存在均抛明确错误，不返回假成功或空结果，日志不输出 Cookie / token / 签名。
+- **验证记录**：已用真实联网脚本验证扫码创建接口与官方 `qrcode_img` 解码 URL 完全一致、真实轮询返回 `waiting`，并验证全部歌单写接口（新建、编辑、删除、收藏 / 取消收藏、加歌 / 移歌、排序、喜欢）真实到达上游鉴权层并返回 `20017`；本轮用假凭证联网探测确认 `/v7/get_all_list` 与 `/v4/get_list_all_file_v3` 均携带 `x-router: cloudlist.service.kugou.com` 到达上游鉴权层并返回 `20017`。本地单元脚本覆盖扫码状态映射 `0/1/2/3/4/7`、`appid=1005` 创建与轮询、同二维码获取 `3116` 凭证及失败回退、设备参数与 Set-Cookie 复用、会话丢失不新建设备、状态 `4` 保存登录态与校验失败原因透传；覆盖 Cookie 显式 `a_id=1005`、缺少 `a_id` 默认 `1005`、`a_id=3116` / 旧 `1014` 凭证隔离与诊断、响应 appid 不一致拒绝；覆盖 `auth.account` 对网络 / HTTP / 空白响应保留登录态、仅服务端明确失效才清理、`20017` / `20018` 业务错误不清理登录态；覆盖 `1005` 标准回退的关注 / 粉丝 / 收藏专辑 / 资料 / 最近播放链路；以及云歌单列表映射、`data.info.lists` 嵌套解析、缺失总数继续翻页、v3 曲目分页与参数校验、接口失败抛错、编辑加密 token 解密对拍、排序映射、移除 `fileid` 映射、喜欢 / 取消喜欢；已用真实联网脚本验证听书搜索、节目详情、推荐分集、分集升序 / 降序分页、免费章节取流与 CDN 可达性、付费章节错误提示、`state.tracks` 裁剪后凭 `state.trackIndex` 冷启动取流；已用本地单元脚本覆盖账号关系请求签名、混合关注列表分流、粉丝与收藏专辑分页、异常与空结果分支。**真实账号验收未完成**：当前环境未持有有效酷狗账号登录态，未能扫码登录真实账号核对自建 / 收藏 /「我喜欢」歌单数量与曲目，也未执行真实账号新建歌单验收；不声称该项已通过。脚本为本地验证工具，不随仓库发布。
 - **`user.detail`**：入参 `{ uid, limit }`，返回 `{ userId, nickname, avatarUrl, signature, follows, followeds, listenSongs, birthdayMs, province, city, recentSongs }`；未登录返回全 0 / 空资料与空 `recentSongs`；已登录读取酷狗账号资料接口，失败时用 `state.auth` 或 Cookie 中缓存的昵称、头像、userId 兜底并记录日志；`follows` / `followeds` 优先取真实关注与粉丝快照，快照失败才回退资料字段；不返回伪造的 `eventCount`；最近播放默认最多 30 首，映射为现有酷狗曲目 DTO，按歌曲 ID 去重并保持最近顺序，接口失败或无记录返回空数组并记录日志，不抛错。
 - **`user.level`**：入参 `{}`，返回 `{ level, progress, listenSongs, nextPlayCount }`；未登录或接口失败返回全 0；已登录读取真实等级与点数，`progress` 按当前等级点数区间计算并截断到 0–1；酷狗等级接口不提供听歌首数与下一级所需首数，`listenSongs` / `nextPlayCount` 返回真实 0。
 - **`user.follows` / `user.followers` / `user.subscribedArtists` / `user.subscribedAlbums`**：入参 `{ uid, limit, offset }` 或 `{ limit, offset }`，返回 `SourceUserInfo` / `SourceArtist` / `SourceAlbum` 数组；关注接口 `/v4/follow_list` 返回用户与歌手混合快照，按 `singerid` 与 `iden_type` 分流，用户行映射 `user.follows`，歌手行映射 `user.subscribedArtists`；粉丝接口 `/v2/fans_list` 返回完整快照；收藏专辑从 `/v7/get_all_list` 的 `type=2` 混合快照筛选 `source=2` 或带 `musiclib_id` 的行；请求优先使用已保存的 `appid=3116` 概念版凭证（概念签名 / RSA），未取得时使用当前 `appid=1005` 标准凭证与标准签名调用同接口，禁止拿 `1005` token 调 `3116`；均只支持当前登录账号，`uid` 非当前账号抛明确错误，上游快照按 `limit` / `offset` 本地切片；未登录、凭证 appid 不匹配、Cookie 失效、接口失败或结构异常抛明确错误并给出真实错误码与诊断，只有接口成功且确实为空才返回 `[]`；缺失计数字段填 0，不伪造；`20017` / `20018` 仅在请求 appid 与凭证 appid 一致时提示登录失效，否则明确说明 appid 不一致且不清除本地登录态。
@@ -95,19 +95,19 @@
 
 推送 `main` 触发 GitHub Actions「Publish KuGou plugin」自动发布，产物 `kugou.js` 与 `plugins/kugou/plugin.js` 完全一致，附 SHA-256。
 
-- 当前 `main` 版本：`2026.12.24.10`（测试版，Tag `kugou-v2026.12.24.10`，Pre-release，用于重新登录后登录态失效与 appid 凭证匹配修复验收）。
-- 正式渠道当前最新：`2026.12.24`（Tag `kugou-v2026.12.24`）；下一正式版按实际发布日期发布。
-- 版本日期取实际发布当天；同一天多个测试版只递增末尾序号，不写未来日期。
-- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正测试版（当前 `2026.12.24.10`）。
+- 当前 `main` 版本：`2026.12.24.11`（Tag `kugou-v2026.12.24.11`，Pre-release）。
+- 日期格式版本 `YYYY.MM.DD` 以普通 Release 发布（Latest）；带 `.N` 的版本 `YYYY.MM.DD.N` 以 Pre-release 发布，不覆盖 Latest。
+- 版本日期取实际发布当天；同一天多个版本只递增末尾序号，不写未来日期。
+- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正版本（当前 `2026.12.24.11`）。
 
-| 通道 | `@version` 格式 | Tag | Release 类型 |
-|---|---|---|---|
-| 正式版 | `YYYY.MM.DD` | `kugou-vYYYY.MM.DD` | 普通 Release · Latest |
-| 测试版 | `YYYY.MM.DD.N` | `kugou-vYYYY.MM.DD.N` | Pre-release |
+| `@version` 格式 | Tag | Release 类型 |
+|---|---|---|
+| `YYYY.MM.DD` | `kugou-vYYYY.MM.DD` | 普通 Release · Latest |
+| `YYYY.MM.DD.N` | `kugou-vYYYY.MM.DD.N` | Pre-release |
 
 - 工作流校验 `@version` 格式；带 `.N` 的版本自动标记 `prerelease=true`。
 - 已发布版本不可覆盖：同一 tag 下 `kugou.js` 摘要不一致时工作流失败，需递增 `@version`。
-- 稳定渠道只接收正式版，测试渠道可额外接收测试版。
+- 宿主更新渠道按 Release 类型读取，带 `.N` 的 Pre-release 与日期格式的普通 Release 分别保留。
 
 ## 已知限制
 
@@ -124,7 +124,7 @@
 11. **听书接口兼容性**：听书推荐、搜索、节目详情与分集来自酷狗公开长音频网关；接口可能随官方调整变更，异常时返回可读错误，不伪造数据。VIP / 付费听书取流依赖现有登录态与 `getSongInfo.php` 返回，不绕过付费或 DRM 限制。
 12. **接口兼容性**：酷狗公开接口可能随官方调整变更，异常时返回可读错误，不伪造数据。
 13. **账号资料与关系字段**：`user.detail` 资料与最近播放依赖 `appid=1005` 凭证与酷狗账号接口；缺少 `1005` 凭证时跳过资料与最近播放、保留本地登录态并记录诊断，接口失败或无记录时不抛错，资料使用登录缓存兜底，最近播放返回空数组并记录日志；关注与粉丝优先使用 `3116` 凭证，否则回退 `1005` 标准接口；`follows` / `followeds` 优先读取真实关系接口快照，失败才回退资料字段；不返回伪造的 `eventCount`，宿主按能力隐藏动态入口。`user.level` 使用酷狗等级接口按当前登录 userId 查询，平台不提供听歌首数与升级所需首数，因此 `listenSongs` / `nextPlayCount` 为 0；接口不可用时返回全 0 并记录日志。
-14. **账号关系接口与 appid 凭证**：酷狗 token 按 appid 绑定，插件把凭证保存在 `state.auth.appTokens`（主登录 `1005`，可选概念版 `3116`）。扫码登录全程 `1005`，授权后再用同一二维码尝试获取 `3116` 凭证；若上游未返回 `3116` 凭证，关注 / 粉丝 / 收藏专辑自动使用 `1005` 标准身份与签名调用同接口，绝不拿 `1005` token 调 `3116`。Cookie 登录缺少 `a_id` 时按网页端 `1005` 处理；凭证 appid 与接口不匹配时返回真实错误码和诊断，不清理本地登录态。关注与粉丝列表来自账号网关完整快照，本地按 `limit` / `offset` 切片；`/v4/follow_list` 混合返回用户与歌手行，插件按 `singerid` 与 `iden_type` 分流；未登录、凭证失效、接口失败或结构异常一律抛明确错误，不返回空数组假装无数据；缺失计数字段填 0。日志不打印完整 Cookie、token 或签名。真实扫码端到端与真实账号条数核对需有效酷狗账号参与，当前环境未持有有效账号登录态。
+14. **账号关系接口与 appid 凭证**：酷狗 token 按 appid 绑定，插件把凭证保存在 `state.auth.appTokens`（主登录 `1005`，可选概念版 `3116`）。扫码登录全程 `1005`，授权后再用同一二维码尝试获取 `3116` 凭证；若上游未返回 `3116` 凭证，关注 / 粉丝 / 收藏专辑自动使用 `1005` 标准身份与签名调用同接口，绝不拿 `1005` token 调 `3116`。Cookie 登录缺少 `a_id` 时按网页端 `1005` 处理；凭证 appid 与接口不匹配时返回真实错误码和诊断，不清理本地登录态。关注与粉丝列表来自账号网关完整快照，本地按 `limit` / `offset` 切片；`/v4/follow_list` 混合返回用户与歌手行，插件按 `singerid` 与 `iden_type` 分流；未登录、凭证失效、接口失败或结构异常一律抛明确错误，不返回空数组假装无数据；缺失计数字段填 0。日志不打印完整 Cookie、token 或签名。真实账号验收未完成：当前环境未持有有效酷狗账号登录态，无法扫码核对歌单数量与曲目。
 15. **宿主适配**：宿主已支持 `auth.cookie.help` / `auth.cookie.export`、`recommend.daily`、`fm.public`、`user` 能力、`user.follows` / `user.followers` / `user.subscribedArtists` / `user.subscribedAlbums` 与播客页模型；旧宿主若未消费新方法，仍可直接粘贴 KuGoo 值或整串 Cookie 登录。
 
 ## 免责声明
