@@ -65,8 +65,8 @@
 
 - 应用内「设置 → 插件管理」或插件页「官方插件」一键安装 / 更新：宿主从本仓库最新 Release 下载 `kugou.js` 并比较 `@version`。
 - 手动安装地址：<https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js>
-- 也可在插件页「＋」里「从地址导入」或「从文件导入」该 `.js`。
-- 安装后落盘在宿主数据目录 `<数据根>/plugins/kugou/`：`plugin.js` | `manifest.json` | `state.json`。
+- 手动下载或本地附件文件名统一为 `kugou.js`，与 GitHub Release 资产同名；可在插件页「＋」里「从地址导入」或「从文件导入」该 `kugou.js`。
+- 导入后落盘在宿主数据目录 `<数据根>/plugins/kugou/`：`plugin.js` | `manifest.json` | `state.json`（`plugin.js` 为宿主内部落盘名，`kugou.js` 为下载 / 附件文件名）。
 
 ## 插件协议
 
