@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.24.7
+ * @version 2026.12.24.8
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
  * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.24.7';
+const PLUGIN_VERSION = '2026.12.24.8';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -2418,59 +2418,135 @@ function parseCookieInput(raw) {
   };
 }
 
-function parseAutologinPayload(bodyRaw) {
-  const body = toStr(bodyRaw).replace(/\\"/g, '"').replace(/\\\//g, '/');
-  const out = {};
-  const idx = body.indexOf('KuGoo=');
-  if (idx >= 0) {
-    let rest = body.slice(idx + 6).replace(/^["']/, '');
-    let end = rest.length;
-    const stops = ['"', "'", '<', '>', '\\', '\r', '\n', ';'];
-    for (let i = 0; i < stops.length; i++) {
-      const j = rest.indexOf(stops[i]);
-      if (j >= 0 && j < end) end = j;
-    }
-    let val = safeDecode(rest.slice(0, end)).trim();
-    if (val.indexOf('=') < 0) {
-      const again = safeDecode(val).trim();
-      if (again.indexOf('=') >= 0) val = again;
-    }
-    const pr = parsePairText(val);
-    for (const k in pr) {
-      if (pr[k] !== '' && pr[k] !== 'undefined' && pr[k] !== 'null') out[k] = pr[k];
+function parseAuthJsonObject(raw) {
+  const text = toStr(raw).replace(/^\ufeff/, '').trim();
+  if (!text) return null;
+  try {
+    const j = JSON.parse(text);
+    if (j && typeof j === 'object' && !Array.isArray(j)) return j;
+  } catch (_) {}
+  const km = /kg_auth\s*\(/.exec(text);
+  if (km) {
+    const start = text.indexOf('{', km.index + km[0].length);
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const j = JSON.parse(text.slice(start, end + 1));
+        if (j && typeof j === 'object' && !Array.isArray(j)) return j;
+      } catch (_) {}
     }
   }
-  const cbm = /kg_auth\s*\(\s*(\{[\s\S]*?\})\s*\)/.exec(body);
-  if (cbm) {
-    try {
-      const obj = JSON.parse(cbm[1]);
-      for (const k in obj) if (out[k] === undefined && obj[k] !== null && obj[k] !== undefined) out[k] = String(obj[k]);
-    } catch (_) {}
-  }
-  const keys = ['KugooID', 'NickName', 'Pic', 'UserPic', 'userid', 'nickname', 'avatar', 'pic', 'isVip', 'vip'];
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    if (out[key] !== undefined) continue;
-    const re = new RegExp('(?:[?&;"\'\\s]|^)' + key + '=([^&;"\'\\s<>]+)');
-    const m = re.exec(body);
-    if (m) out[key] = safeDecode(m[1]);
+  return null;
+}
+
+function extractKuGooRawFromText(raw) {
+  let text = toStr(raw).replace(/^\ufeff/, '');
+  text = text.replace(/\\"/g, '"').replace(/\\\//g, '/')
+    .replace(/\\u003d/gi, '=').replace(/\\u0026/gi, '&');
+  const m = /(?:^|[^A-Za-z0-9_])KuGoo\s*=\s*([^"'<>;\s\\]+)/i.exec(text);
+  if (!m) return '';
+  let val = m[1].trim();
+  if (/^".*"$/.test(val) || /^'.*'$/.test(val)) val = val.slice(1, -1);
+  return val;
+}
+
+function normalizeKuGooRaw(raw) {
+  let val = toStr(raw).trim();
+  if (!val) return '';
+  val = val.replace(/^KuGoo\s*=\s*/i, '').trim();
+  if (/^".*"$/.test(val) || /^'.*'$/.test(val)) val = val.slice(1, -1);
+  return val.trim();
+}
+
+function headerStringsCI(headers, target) {
+  const m = asMap(headers);
+  const t = toStr(target).toLowerCase();
+  const out = [];
+  for (const k in m) {
+    if (k.toLowerCase() !== t) continue;
+    const v = m[k];
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        if (v[i] !== undefined && v[i] !== null) out.push(toStr(v[i]));
+      }
+    } else if (v !== undefined && v !== null) {
+      out.push(toStr(v));
+    }
   }
   return out;
 }
 
-function extractKugooCookieFromBody(bodyRaw) {
-  const body = toStr(bodyRaw).replace(/\\"/g, '"').replace(/\\\//g, '/');
-  const idx = body.indexOf('KuGoo=');
-  if (idx < 0) return '';
-  let rest = body.slice(idx + 6).replace(/^["']/, '');
-  let end = rest.length;
-  const stops = ['"', "'", ';', '<', '>', '\\', '\r', '\n', ' '];
-  for (let i = 0; i < stops.length; i++) {
-    const j = rest.indexOf(stops[i]);
-    if (j >= 0 && j < end) end = j;
+function splitSetCookieHeader(raw) {
+  const text = toStr(raw).replace(/\r/g, '\n');
+  const lines = text.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const parts = line.split(/,\s*(?=[A-Za-z0-9_\-]+=)/);
+    for (let j = 0; j < parts.length; j++) {
+      const part = parts[j].trim();
+      if (part) out.push(part);
+    }
   }
-  const value = rest.slice(0, end).trim();
-  return value ? 'KuGoo=' + value : '';
+  return out;
+}
+
+function parseAuthSetCookies(headers) {
+  const vals = headerStringsCI(headers, 'set-cookie');
+  const blocks = [];
+  for (let i = 0; i < vals.length; i++) {
+    const parts = splitSetCookieHeader(vals[i]);
+    for (let j = 0; j < parts.length; j++) blocks.push(parts[j]);
+  }
+  const out = { kuGooRaw: '', pairs: {} };
+  for (let i = 0; i < blocks.length; i++) {
+    const first = blocks[i].split(';')[0].trim();
+    const eq = first.indexOf('=');
+    if (eq <= 0) continue;
+    const name = first.slice(0, eq).trim();
+    let value = first.slice(eq + 1).trim();
+    if (/^".*"$/.test(value)) value = value.slice(1, -1);
+    if (!name || !value) continue;
+    if (name.toLowerCase() === 'kugoo') {
+      if (!out.kuGooRaw) out.kuGooRaw = value;
+    } else {
+      out.pairs[name] = value;
+    }
+  }
+  return out;
+}
+
+function pickAuthField(layers, names) {
+  for (let i = 0; i < layers.length; i++) {
+    const v = getFieldCI(layers[i], names);
+    if (v) return v;
+  }
+  return '';
+}
+
+function parseAuthNumericField(layers, names, body, regex) {
+  const raw = pickAuthField(layers, names);
+  if (raw) return toInt(raw, null);
+  if (regex) {
+    const m = regex.exec(body);
+    if (m) return toInt(m[1], null);
+  }
+  return null;
+}
+
+function pickAuthPositiveInt(layers, names) {
+  const targets = {};
+  for (let i = 0; i < names.length; i++) targets[names[i].toLowerCase()] = true;
+  for (let i = 0; i < layers.length; i++) {
+    const m = asMap(layers[i]);
+    for (const k in m) {
+      if (!targets[k.toLowerCase()]) continue;
+      const n = toInt(m[k], 0);
+      if (n > 0) return n;
+    }
+  }
+  return 0;
 }
 
 function buildKugooCookie(userId, token, appid, ct, nickname, avatarUrl) {
@@ -2514,29 +2590,88 @@ async function validateAuth(candRaw) {
   if (httpStatus < 200 || httpStatus >= 300) {
     throw makeErr('酷狗登录校验失败（HTTP ' + httpStatus + '）', 'auth_network');
   }
-  const body = toStr(resp.body);
-  const em = /error_code\s*[=:]\s*"?(-?\d+)/.exec(body);
-  if (em && toInt(em[1]) !== 0) {
-    throw makeErr('Cookie 已失效或 token 无效（错误码 ' + em[1] + '），请重新登录', 'auth_invalid');
+  const body = toStr(resp.body).replace(/^\ufeff/, '');
+  const headerInfo = parseAuthSetCookies(resp.headers);
+  const bodyObj = parseAuthJsonObject(body);
+  let dataObj = {};
+  if (bodyObj) {
+    if (bodyObj.data && typeof bodyObj.data === 'object' && !Array.isArray(bodyObj.data)) {
+      dataObj = asMap(bodyObj.data);
+    } else if (typeof bodyObj.data === 'string' && bodyObj.data.trim()) {
+      const parsedData = parseAuthJsonObject(bodyObj.data);
+      if (parsedData) dataObj = parsedData;
+    }
   }
-  const info = parseAutologinPayload(body);
-  const hasSignal = !!(info.KugooID || info.NickName || info.userid || info.nickname) ||
-    body.indexOf('KuGoo') >= 0 || body.indexOf('document.cookie') >= 0 || /kg_auth\s*\(/.test(body);
-  if (!hasSignal) {
-    throw makeErr('Cookie 校验未通过，请确认填写了完整的酷狗登录 Cookie', 'auth_invalid');
+
+  const kuGooCandidates = [];
+  function addKuGooCandidate(raw) {
+    const val = normalizeKuGooRaw(raw);
+    if (val && kuGooCandidates.indexOf(val) < 0) kuGooCandidates.push(val);
   }
-  const verifiedUserId = toInt(info.KugooID, toInt(info.userid, userId));
-  const verifiedToken = clean(toStr(info.t, token)) || token;
-  const verifiedCt = toInt(info.ct, ct) || ct;
-  const nickname = clean(safeDecode(toStr(info.NickName, toStr(info.nickname, toStr(cand.nickname, ''))))) || ('酷狗用户' + verifiedUserId);
-  const avatarUrl = fixImage(safeDecode(toStr(info.Pic, toStr(info.UserPic, toStr(info.pic, toStr(cand.avatarUrl, ''))))));
+  addKuGooCandidate(headerInfo.kuGooRaw);
+  addKuGooCandidate(extractKuGooRawFromText(body));
+  if (bodyObj) {
+    addKuGooCandidate(getFieldCI(bodyObj, ['KuGoo']));
+    addKuGooCandidate(getFieldCI(dataObj, ['KuGoo']));
+  }
+  const kuGooObj = {};
+  for (let i = 0; i < kuGooCandidates.length; i++) {
+    const parsed = parseKuGooValue(kuGooCandidates[i]);
+    for (const k in parsed) {
+      if (kuGooObj[k] === undefined && parsed[k] !== '' && parsed[k] !== 'undefined' && parsed[k] !== 'null') {
+        kuGooObj[k] = parsed[k];
+      }
+    }
+  }
+  const sources = [];
+  if (bodyObj) sources.push(bodyObj);
+  if (dataObj && Object.keys(dataObj).length) sources.push(dataObj);
+  if (Object.keys(headerInfo.pairs).length) sources.push(headerInfo.pairs);
+  if (Object.keys(kuGooObj).length) sources.push(kuGooObj);
+
+  const errorCode = parseAuthNumericField(
+    sources,
+    ['error_code', 'errorCode', 'errcode'],
+    body,
+    /(?:error_code|errorCode|errcode)\s*["']?\s*[:=]\s*["']?(-?\d+)/i
+  );
+  if (errorCode !== null && errorCode !== 0) {
+    throw makeErr('Cookie 已失效或 token 无效（错误码 ' + errorCode + '），请重新登录', 'auth_invalid');
+  }
+  const statusCode = parseAuthNumericField(
+    sources,
+    ['status'],
+    body,
+    /(?:^|[;,\s{'"])status\s*["']?\s*[:=]\s*["']?(-?\d+)/i
+  );
+  if (statusCode !== null && statusCode !== 0 && statusCode !== 1) {
+    throw makeErr('Cookie 已失效或 token 无效（状态码 ' + statusCode + '），请重新登录', 'auth_invalid');
+  }
+
+  const respUserId = pickAuthPositiveInt(sources, ['KugooID', 'KugooId', 'kugoo_id', 'userid', 'uid', 'kugouid', 'user_id']);
+  const respTokenRaw = pickAuthField(sources, ['t', 'token']);
+  const respToken = clean(toStr(respTokenRaw));
+  const hasKuGoo = kuGooCandidates.length > 0;
+  const hasResponseCredential = !!(respUserId || respToken || hasKuGoo);
+  if (!hasResponseCredential) {
+    if (!body.trim() && !headerStringsCI(resp.headers, 'set-cookie').length) {
+      throw makeErr('酷狗登录校验返回空白响应，请稍后重试或重新登录', 'auth_invalid');
+    }
+    throw makeErr('酷狗登录校验未通过：响应未包含用户 ID、token 或 KuGoo 凭证', 'auth_invalid');
+  }
+
+  const verifiedUserId = respUserId || userId;
+  const verifiedToken = respToken || token;
+  const verifiedAppid = toInt(pickAuthField(sources, ['a_id', 'appid']), 0) || appid;
+  const verifiedCt = toInt(pickAuthField(sources, ['ct']), 0) || ct;
+  const nickname = clean(safeDecode(pickAuthField(sources, ['UserName', 'NickName', 'nickname', 'username', 'user_name', 'name']))) ||
+    clean(safeDecode(toStr(cand.nickname, ''))) || ('酷狗用户' + verifiedUserId);
+  const avatarUrl = fixImage(safeDecode(pickAuthField(sources, ['Pic', 'UserPic', 'pic', 'avatarUrl', 'avatar', 'user_pic', 'head_img']))) ||
+    fixImage(safeDecode(toStr(cand.avatarUrl, '')));
   let vip = false;
-  if (toInt(info.isVip, 0) === 1 || toInt(info.vip, 0) === 1 || info.vip === true) vip = true;
-  let cookiesOut = toStr(cand.cookies).trim();
-  if (!/kugoo\s*=/i.test(cookiesOut)) {
-    const extracted = extractKugooCookieFromBody(body);
-    cookiesOut = extracted || buildKugooCookie(verifiedUserId, verifiedToken, appid, verifiedCt, nickname, avatarUrl);
-  }
+  const vipVal = pickAuthField(sources, ['isVip', 'vip', 'is_vip']);
+  if (toInt(vipVal, 0) === 1 || clean(vipVal).toLowerCase() === 'true') vip = true;
+  const cookiesOut = buildKugooCookie(verifiedUserId, verifiedToken, verifiedAppid, verifiedCt, nickname, avatarUrl);
   return {
     user: {
       loggedIn: true,
@@ -2549,7 +2684,7 @@ async function validateAuth(candRaw) {
       cookies: cookiesOut,
       userId: verifiedUserId,
       token: verifiedToken,
-      appid: appid,
+      appid: verifiedAppid,
       ct: verifiedCt,
       nickname: nickname,
       avatarUrl: avatarUrl,

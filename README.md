@@ -82,7 +82,7 @@
 - **`recommend.fm` / `fm.trash`**：公开推荐流每次返回 10 首，按轮换页推进并排除最近与本地不喜欢的曲目；`fm.trash` 仅写入本机状态。
 - **`comments.get`**：入参 `{ id, limit, offset }`，返回 `{ hot, items, total }`；只读。
 - **`mv.detail`**：入参 `{ id }`，返回 `SourceMv` 结构；`id` 来自搜索或榜单结果映射的 `mvId`。
-- **账号**：`auth.cookie.help` 返回 `{ mode: "single", fields: ["KuGoo"], summary, steps, placeholder }`；`auth.login.cookie` 接受 KuGoo 完整值或整串 Cookie，缺字段时明确提示缺少 `KugooID` 或 `t`；`auth.cookie.export` 已登录返回 `{ cookie }`，未登录报「当前未登录，无法导出 Cookie」；`auth.qr.create` 返回 `{ key, url }`，`auth.qr.poll` 返回状态与账号；Cookie 与扫码登录都经 `autologin` 校验后写入 `state.json`；`auth.logout` 清理插件内 Cookie / token。
+- **账号**：`auth.cookie.help` 返回 `{ mode: "single", fields: ["KuGoo"], summary, steps, placeholder }`；`auth.login.cookie` 接受 KuGoo 完整值、KuGoo 内层键值串或整串 Cookie，缺字段时明确提示缺少 `KugooID` 或 `t`；`auth.cookie.export` 已登录返回 `{ cookie }`，未登录报「当前未登录，无法导出 Cookie」；`auth.qr.create` 返回 `{ key, url }`，`auth.qr.poll` 返回状态与账号；Cookie 与扫码登录都经 `autologin` 校验后写入 `state.json`；校验同时读取响应头 `Set-Cookie` 与响应体，兼容 `kg_auth` JSONP、普通 JSON、`document.cookie` 加 `error_code` 与空响应体加 `Set-Cookie`，用户字段支持顶层与 `data` 内层及 `KugooID` / `KugooId` / `kugoo_id` / `userid` / `uid` / `UserName`，token 支持 `t` / `token` 与 KuGoo 内层 `t`；错误码非 0 提示 token 无效并附原始错误码，保存时统一规范化为 `KuGoo=...`，日志只记录字段名与错误码；`auth.logout` 清理插件内 Cookie / token。
 - **测试**：已用真实联网脚本验证听书搜索、节目详情、推荐分集、分集升序 / 降序分页、免费章节取流与 CDN 可达性、付费章节错误提示、`state.tracks` 裁剪后凭 `state.trackIndex` 冷启动取流；已用本地单元脚本覆盖账号关系请求签名、混合关注列表分流、粉丝与收藏专辑分页、异常与空结果分支及 QuickJS 兼容性；已用真实联网探活确认关注 / 粉丝 / 收藏接口请求可到达上游鉴权层并返回 `20017`，真实账号条数核对需提供有效登录态后执行。脚本为本地验证工具，不随仓库发布。
 - **`user.detail`**：入参 `{ uid, limit }`，返回 `{ userId, nickname, avatarUrl, signature, follows, followeds, listenSongs, birthdayMs, province, city, recentSongs }`；未登录返回全 0 / 空资料与空 `recentSongs`；已登录读取酷狗账号资料接口，失败时用 `state.auth` 或 Cookie 中缓存的昵称、头像、userId 兜底并记录日志；`follows` / `followeds` 优先取真实关注与粉丝快照，快照失败才回退资料字段；不返回伪造的 `eventCount`；最近播放默认最多 30 首，映射为现有酷狗曲目 DTO，按歌曲 ID 去重并保持最近顺序，接口失败或无记录返回空数组并记录日志，不抛错。
 - **`user.level`**：入参 `{}`，返回 `{ level, progress, listenSongs, nextPlayCount }`；未登录或接口失败返回全 0；已登录读取真实等级与点数，`progress` 按当前等级点数区间计算并截断到 0–1；酷狗等级接口不提供听歌首数与下一级所需首数，`listenSongs` / `nextPlayCount` 返回真实 0。
@@ -94,10 +94,10 @@
 
 推送 `main` 触发 GitHub Actions「Publish KuGou plugin」自动发布，产物 `kugou.js` 与 `plugins/kugou/plugin.js` 完全一致，附 SHA-256。
 
-- 当前 `main` 版本：`2026.12.24.7`（测试版，Tag `kugou-v2026.12.24.7`，Pre-release，用于账号关系与收藏专辑能力验收）。
+- 当前 `main` 版本：`2026.12.24.8`（测试版，Tag `kugou-v2026.12.24.8`，Pre-release，用于 Cookie 登录校验修复验收）。
 - 正式渠道当前最新：`2026.12.24`（Tag `kugou-v2026.12.24`）；下一正式版按实际发布日期发布。
 - 版本日期取实际发布当天；同一天多个测试版只递增末尾序号，不写未来日期。
-- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正测试版（当前 `2026.12.24.7`）。
+- 已安装误发版本 `2026.12.25` 的设备无法自动降级，请手动卸载后重装修正测试版（当前 `2026.12.24.8`）。
 
 | 通道 | `@version` 格式 | Tag | Release 类型 |
 |---|---|---|---|
