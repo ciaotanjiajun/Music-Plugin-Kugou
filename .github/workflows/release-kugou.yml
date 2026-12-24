@@ -1,7 +1,7 @@
 name: Publish KuGou plugin
 
 # 触发说明：推送 main 且改动 plugins/kugou/plugin.js 或本工作流时自动发布，也可手动触发；
-# 发布版本取 plugin.js 的 @version，当前 main 为 2026.12.24.12（Tag kugou-v2026.12.24.12，Pre-release，修复搜索链路并复核账号歌单与取流）；
+# 发布版本取 plugin.js 的 @version，当前 main 为 2026.12.24.12（Tag kugou-v2026.12.24.12，Pre-release，修复搜索链路、复核账号歌单与取流并修正歌单归类）；
 # 日期格式版本 2026.12.24 保留为普通 Release；下一版本按实际发布日期发布，禁止未来日期版本。
 on:
   push:
@@ -48,31 +48,41 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="kugou-v${{ steps.ver.outputs.version }}"
+          version="${{ steps.ver.outputs.version }}"
+          tag="kugou-v${version}"
           pre_flag="${{ steps.ver.outputs.prerelease }}"
           cp plugins/kugou/plugin.js kugou.js
           sha=$(sha256sum kugou.js | awk '{print $1}')
+          notes="自动发布自 main@${GITHUB_SHA}。SHA256: \`$sha\`"
+          if [ "$version" = "2026.12.24.12" ]; then
+            notes="${notes}"$'\n\n'"### 本次更新"$'\n'"- 修复搜索歌曲链路：search.tracks 改用 mobiles.kugou.com/api/v3/search/song（format=json、keyword、page、pagesize、showtype=1），不再调用已失效的 songsearch.kugou.com/song_search_v2；按真实 total 计算分页与 hasMore，正确处理非整页 offset 跨页补齐与尾页，接口 status / errcode 异常时抛出含错误码与原因的明确错误。"$'\n'"- 修复歌手 / 专辑搜索：统一走移动端 v3 搜索接口并校验状态码，歌手按实际返回候选数量计算 total / hasMore，专辑固定使用 500 的约数作为上游页大小以覆盖 500 条上限的尾页；索引重建的按关键词反查同步切换到新接口。"$'\n'"- 复核账号歌单与取流：/v7/get_all_list 与 /v4/get_list_all_file_v3 在已知总数但单页返回行数少于页大小时继续翻页直到凑齐总数，避免只取第一页；保持 appid=1005 / 3116 凭证隔离、20017 / 20018 鉴权错误不误清本地登录态；真实搜索结果中的免费曲目已通过 stream.resolve 取得播放地址。"$'\n'"- 修复账号歌单归类：playlist.user 的 subscribed 仅表示真正订阅 / 收藏的他人歌单（list_type=1），账号系统歌单「我喜欢」（is_def=2）与「默认收藏」（is_def=1）均不再标记 subscribed=true，不再进入「收藏的歌单」；「我喜欢」保持名称「我喜欢」并以 subscribed=false 返回，由主程序「我喜欢的」页签读取，不进入创建 / 收藏列表；「默认收藏」保持 subscribed=false，不冒充收藏歌单；playlist.get / playlist.likedIds 对「我喜欢」返回真实曲目，接口失败、返回 0 首但歌单标注有曲目或返回行无法解析时抛出明确错误。"$'\n'"- 补充测试：新增 v3 搜索路径与参数、字段映射、翻页与 hasMore、错误码透传、旧搜索域名零调用、短页已知总数继续翻页等本地测试，并完成真实联网搜索、分页与取流验证；新增歌单归类测试覆盖 is_def=1/2 与 listType=0/1 组合、我喜欢不进入创建 / 收藏列表、默认收藏不冒充收藏歌单，以及「我喜欢」曲目读取失败时明确抛错。"
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
-            # 已发布版本不可覆盖：同一 tag 下 kugou.js 必须与已上传资产字节一致；
-            # 摘要不同说明改了 plugin.js 却没升 @version，直接失败，禁止静默覆盖已发布产物。
+            # 已发布的普通 Release 不可覆盖：同一 tag 下 kugou.js 必须与已上传资产字节一致；
+            # Pre-release（带 .N 的版本）允许在同一版本内修正并更新资产与说明；
+            # 摘要不同且不是 Pre-release 时直接失败，禁止静默覆盖稳定产物。
             existing=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.assets[] | select(.name == "kugou.js") | .digest' | sed 's/^sha256://')
+            existing_pre=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.prerelease')
             if [ "$existing" != "$sha" ]; then
-              echo "::error::${tag} 已发布，且已上传的 kugou.js 与本次构建摘要不同（现有 ${existing:-<无>} / 本次 ${sha}）。已发布版本不可覆盖：请递增 plugins/kugou/plugin.js 的 @version 后重新推送。"
-              exit 1
-            fi
-            echo "${tag} 已发布且摘要一致（${sha}），无需重新上传。"
-            if [ "$pre_flag" = "true" ]; then
-              gh release edit "$tag" --prerelease >/dev/null
+              if [ "$pre_flag" = "true" ] && [ "$existing_pre" = "true" ]; then
+                echo "${tag} 为已有 Pre-release，同一版本修正更新 kugou.js（现有 ${existing:-<无>} / 本次 ${sha}）。"
+                gh release upload "$tag" kugou.js --clobber
+                gh release edit "$tag" --title "酷狗音乐插件 ${version}" --notes "$notes" --prerelease >/dev/null
+              else
+                echo "::error::${tag} 已发布，且已上传的 kugou.js 与本次构建摘要不同（现有 ${existing:-<无>} / 本次 ${sha}）。已发布版本不可覆盖：请递增 plugins/kugou/plugin.js 的 @version 后重新推送。"
+                exit 1
+              fi
+            else
+              echo "${tag} 已发布且摘要一致（${sha}），无需重新上传。"
+              if [ "$pre_flag" = "true" ]; then
+                gh release edit "$tag" --title "酷狗音乐插件 ${version}" --notes "$notes" --prerelease >/dev/null
+              fi
             fi
           else
             pre=()
             if [ "$pre_flag" = "true" ]; then pre+=(--prerelease); fi
-            notes="自动发布自 main@${GITHUB_SHA}。SHA256: \`$sha\`"
-            if [ "${{ steps.ver.outputs.version }}" = "2026.12.24.12" ]; then
-              notes="${notes}"$'\n\n'"### 本次更新"$'\n'"- 修复搜索歌曲链路：search.tracks 改用 mobiles.kugou.com/api/v3/search/song（format=json、keyword、page、pagesize、showtype=1），不再调用已失效的 songsearch.kugou.com/song_search_v2；按真实 total 计算分页与 hasMore，正确处理非整页 offset 跨页补齐与尾页，接口 status / errcode 异常时抛出含错误码与原因的明确错误。"$'\n'"- 修复歌手 / 专辑搜索：统一走移动端 v3 搜索接口并校验状态码，歌手按实际返回候选数量计算 total / hasMore，专辑固定使用 500 的约数作为上游页大小以覆盖 500 条上限的尾页；索引重建的按关键词反查同步切换到新接口。"$'\n'"- 复核账号歌单与取流：/v7/get_all_list 与 /v4/get_list_all_file_v3 在已知总数但单页返回行数少于页大小时继续翻页直到凑齐总数，避免只取第一页；保持 appid=1005 / 3116 凭证隔离、20017 / 20018 鉴权错误不误清本地登录态；真实搜索结果中的免费曲目已通过 stream.resolve 取得播放地址。"$'\n'"- 补充测试：新增 v3 搜索路径与参数、字段映射、翻页与 hasMore、错误码透传、旧搜索域名零调用、短页已知总数继续翻页等本地测试，并完成真实联网搜索、分页与取流验证。"
-            fi
             gh release create "$tag" kugou.js \
-              --title "酷狗音乐插件 ${{ steps.ver.outputs.version }}" \
+              --title "酷狗音乐插件 ${version}" \
               "${pre[@]}" \
               --notes "$notes"
           fi

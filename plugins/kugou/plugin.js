@@ -4906,12 +4906,14 @@ function mapCloudPlaylistDto(row, creds) {
   const listid = cloudPlaylistListId(m);
   if (listid <= 0) return null;
   const isDef = toInt(m.is_def, toInt(m.isDef, 0));
-  // 「我喜欢」优先识别，不能被专辑判定误过滤；普通自建 / 收藏歌单保留（含空歌单）。
-  if (isDef !== 2 && isCollectionAlbumRow(m)) return null;
+  const isSystemOwned = isDef === 1 || isDef === 2;
+  // 账号系统歌单「我喜欢」(is_def=2) 与「默认收藏」(is_def=1) 属于账号自有系统歌单，
+  // 不能被专辑判定误过滤；普通自建 / 收藏歌单保留（含空歌单）。
+  if (!isSystemOwned && isCollectionAlbumRow(m)) return null;
   const count = toInt(m.count, toInt(m.songcount, toInt(m.song_count, 0)));
   const listType = toInt(m.type, toInt(m.list_type, 0));
   const name = firstText([m.name, m.listname, m.specialname, m.special_name]) ||
-    (isDef === 2 ? '我喜欢' : '未命名歌单');
+    (isDef === 2 ? '我喜欢' : (isDef === 1 ? '默认收藏' : '未命名歌单'));
   const coverRaw = firstText([
     m.pic, m.cover, m.cover_url, m.coverUrl, m.imgurl, m.sizable_cover, m.img_9, m.album_img_9,
   ]);
@@ -4922,13 +4924,16 @@ function mapCloudPlaylistDto(row, creds) {
     else if (creds && creds.nickname) creatorName = creds.nickname;
     else creatorName = '酷狗音乐';
   }
+  // subscribed 只表示真正订阅 / 收藏的他人歌单（listType=1）。
+  // 「我喜欢」与「默认收藏」是账号系统歌单，即使上游 type 异常也绝不标成收藏歌单。
+  const subscribed = listType === 1 && !isSystemOwned;
   return {
     id: CLOUD_PLAYLIST_ID_BASE + listid,
     name: clean(stripHtml(name)) || '未命名歌单',
     coverUrl: fixImage(coverRaw),
     trackCount: count,
     creatorName: clean(stripHtml(creatorName)) || '酷狗音乐',
-    subscribed: listType === 1 || isDef === 1 || isDef === 2,
+    subscribed: subscribed,
   };
 }
 
@@ -5660,7 +5665,9 @@ async function resolveFavoriteList(creds) {
   const snap = await fetchCloudPlaylists(creds);
   const row = findFavoriteCloudRow(snap.rows);
   if (!row) throw makeErr('未找到酷狗「我喜欢」歌单，无法收藏或取消收藏歌曲');
-  return { row: row, listid: cloudPlaylistListId(row), snap: snap };
+  const listid = cloudPlaylistListId(row);
+  if (listid <= 0) throw makeErr('酷狗「我喜欢」歌单缺少有效 listid，无法收藏或取消收藏歌曲');
+  return { row: row, listid: listid, snap: snap };
 }
 
 async function likeSet(params) {
@@ -5730,7 +5737,9 @@ async function userLikedIds(uid) {
   if (!base) return [];
   const creds = requireResolvedCredsForAppid(base, 1005, '读取我喜欢歌曲');
   const uidNum = toInt(uid, 0);
-  if (uidNum > 0 && uidNum !== creds.userId) return [];
+  if (uidNum > 0 && uidNum !== creds.userId) {
+    throw makeErr('酷狗插件仅支持读取当前登录账号的喜欢歌曲');
+  }
   let snap;
   try {
     snap = await fetchCloudPlaylists(creds);
@@ -5740,10 +5749,24 @@ async function userLikedIds(uid) {
   const row = findFavoriteCloudRow(snap.rows);
   if (!row) throw makeErr('未找到酷狗「我喜欢」歌单，无法读取或更新喜欢歌曲');
   const listid = cloudPlaylistListId(row);
-  if (listid <= 0) return [];
-  const env = await fetchCloudTracksByListId(creds, listid, 0, '获取我喜欢歌单');
-  const dtos = mapCloudTrackRowsToDtos(env.rows, cloudPlaylistCover(row));
+  if (listid <= 0) throw makeErr('获取我喜欢歌曲失败：歌单缺少有效 listid');
+  const rowCount = toInt(row.count, toInt(row.song_count, toInt(row.songcount, 0)));
+  let env;
+  try {
+    env = await fetchCloudTracksByListId(creds, listid, 0, '获取我喜欢歌单');
+  } catch (e) {
+    throw makeErr('获取我喜欢歌曲失败：' + cleanMsg(e));
+  }
+  const rawRows = asList(env.rows);
+  const statedTotal = Math.max(rowCount, toInt(env.total, 0));
+  if (!rawRows.length && statedTotal > 0) {
+    throw makeErr('获取我喜欢歌曲失败：曲目接口返回 0 首，但歌单标注 ' + statedTotal + ' 首');
+  }
+  const dtos = mapCloudTrackRowsToDtos(rawRows, cloudPlaylistCover(row));
   flushCache();
+  if (rawRows.length > 0 && !dtos.length) {
+    throw makeErr('获取我喜欢歌曲失败：曲目接口返回 ' + rawRows.length + ' 首，但未能解析出有效曲目');
+  }
   const ids = [];
   const seen = {};
   for (let i = 0; i < dtos.length; i++) {
@@ -5752,6 +5775,9 @@ async function userLikedIds(uid) {
       seen[String(id)] = true;
       ids.push(id);
     }
+  }
+  if (!ids.length && (statedTotal > 0 || rawRows.length > 0)) {
+    throw makeErr('获取我喜欢歌曲失败：未能解析出有效曲目 ID（歌单标注 ' + statedTotal + ' 首，接口返回 ' + rawRows.length + ' 条）');
   }
   return ids;
 }
@@ -5787,9 +5813,10 @@ async function cloudPlaylistDetail(id) {
       const next = attempts[i] === 'gid'
         ? await fetchCloudTracksByGid(creds, gid, '获取歌单曲目')
         : await fetchCloudTracksByListId(creds, listid, listType === 1 ? 1 : 0, '获取歌单曲目');
-      if (next && rowCount > 0 && next.rows.length === 0 && (next.total || 0) === 0) {
+      if (next && next.rows.length === 0 && (rowCount > 0 || (next.total || 0) > 0)) {
+        const stated = Math.max(rowCount || 0, next.total || 0);
         errs.push((attempts[i] === 'gid' ? '公开曲目接口' : '云歌单曲目接口') +
-          '返回 0 首，但歌单标注 ' + rowCount + ' 首');
+          '返回 0 首，但歌单标注 ' + stated + ' 首');
         continue;
       }
       env = next;
@@ -5807,13 +5834,20 @@ async function cloudPlaylistDetail(id) {
   const cover = cloudPlaylistCover(row);
   const tracks = mapCloudTrackRowsToDtos(env.rows, cover);
   flushCache();
+  if (!tracks.length && env.rows.length > 0) {
+    throw makeErr('获取歌单曲目失败：接口返回 ' + env.rows.length + ' 条曲目，但未能解析出有效曲目');
+  }
+  if (!tracks.length && (rowCount > 0 || (env.total || 0) > 0)) {
+    const stated = Math.max(rowCount || 0, env.total || 0);
+    throw makeErr('获取歌单曲目失败：曲目接口返回 0 首，但歌单标注 ' + stated + ' 首');
+  }
   const info = mapCloudPlaylistDto(row, creds) || {
     id: pid,
     name: clean(toStr(row.name, '未命名歌单')) || '未命名歌单',
     coverUrl: cover,
     trackCount: rowCount,
     creatorName: creds.nickname || '酷狗音乐',
-    subscribed: listType === 1,
+    subscribed: listType === 1 && toInt(row.is_def, toInt(row.isDef, 0)) !== 1 && toInt(row.is_def, toInt(row.isDef, 0)) !== 2,
   };
   info.id = pid;
   info.trackCount = Math.max(info.trackCount || 0, env.total || 0, tracks.length);
