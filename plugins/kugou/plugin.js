@@ -1,14 +1,14 @@
 /**
  * @id kugou
  * @name 酷狗音乐
- * @version 2026.12.25
+ * @version 2026.12.25.1
  * @author ciaotanjiajun
  * @description 酷狗音乐在线源
- * @capabilities search,track,stream,lyric,playlist,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
+ * @capabilities search,track,stream,lyric,playlist,playlist.sections,playlist.liked,playlist.created,playlist.collected,recommend,recommend.daily,recommend.public,fm.public,chart,artist,album,mv,auth,auth.cookie,auth.qr,podcast,user,user.follows,user.followers,user.subscribedArtists,user.subscribedAlbums
  * @updateUrl https://github.com/ciaotanjiajun/Music-Plugin-Kugou/releases/latest/download/kugou.js
  */
 
-const PLUGIN_VERSION = '2026.12.25';
+const PLUGIN_VERSION = '2026.12.25.1';
 const PROTOCOL_VERSION = 1;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MUA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -5173,8 +5173,9 @@ function findCloudPlaylistRowByHostId(rows, pid) {
 
 function mapCloudPlaylistDto(row, creds) {
   const m = asMap(row);
-  const isDef = toInt(m.is_def, toInt(m.isDef, 0));
-  const isSystemOwned = isDef === 1 || isDef === 2;
+  const isLiked = cloudPlaylistIsLikedRow(m);
+  const isDefault = cloudPlaylistIsDefaultRow(m);
+  const isSystemOwned = isLiked || isDefault;
   // 账号系统歌单「我喜欢」(is_def=2) 与「默认收藏」(is_def=1) 属于账号自有系统歌单，
   // 不能被专辑判定误过滤；普通自建 / 收藏歌单保留（含空歌单、缺 listid 但有 gid/specialid 的有效歌单）。
   if (!isSystemOwned && isCollectionAlbumRow(m)) return null;
@@ -5183,7 +5184,7 @@ function mapCloudPlaylistDto(row, creds) {
   const count = toInt(m.count, toInt(m.songcount, toInt(m.song_count, 0)));
   const listType = toInt(m.type, toInt(m.list_type, 0));
   const name = firstText([m.name, m.listname, m.specialname, m.special_name]) ||
-    (isDef === 2 ? '我喜欢' : (isDef === 1 ? '默认收藏' : '未命名歌单'));
+    (isLiked ? '我喜欢' : (isDefault ? '默认收藏' : '未命名歌单'));
   const coverRaw = firstText([
     m.pic, m.cover, m.cover_url, m.coverUrl, m.imgurl, m.sizable_cover, m.img_9, m.album_img_9,
   ]);
@@ -5197,6 +5198,9 @@ function mapCloudPlaylistDto(row, creds) {
   // subscribed 只表示真正订阅 / 收藏的他人歌单（listType=1）。
   // 「我喜欢」与「默认收藏」是账号系统歌单，即使上游 type 异常也绝不标成收藏歌单。
   const subscribed = listType === 1 && !isSystemOwned;
+  const kind = isLiked
+    ? 'liked'
+    : (isDefault ? 'systemDefault' : (subscribed ? 'collected' : 'created'));
   return {
     id: hostId,
     name: clean(stripHtml(name)) || '未命名歌单',
@@ -5204,6 +5208,7 @@ function mapCloudPlaylistDto(row, creds) {
     trackCount: count,
     creatorName: clean(stripHtml(creatorName)) || '酷狗音乐',
     subscribed: subscribed,
+    kind: kind,
   };
 }
 
@@ -6357,6 +6362,9 @@ async function cloudPlaylistDetail(id) {
     trackCount: rowCount,
     creatorName: creds.nickname || '酷狗音乐',
     subscribed: isCollected,
+    kind: isLiked
+      ? 'liked'
+      : (isDefault ? 'systemDefault' : (isCollected ? 'collected' : 'created')),
   };
   info.id = pid;
   info.name = rowName;
